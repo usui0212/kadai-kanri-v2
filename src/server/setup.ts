@@ -18,7 +18,7 @@ import {
 } from "./layout";
 import { setupPanel } from "./panel";
 import { INITIAL_MONTHS, addMonths, writeBizDays, writeHolidays } from "./periods";
-import { ensureSheet, getSheet, ss, str, type Sheet } from "./sheet";
+import { ensureFilter, ensureSheet, getSheet, ss, str, type Sheet } from "./sheet";
 
 /** 条件付き書式のルール */
 type Rule = GoogleAppsScript.Spreadsheet.ConditionalFormatRule;
@@ -274,6 +274,7 @@ const setupInputSheet = (name: InputSheetName, configure: (sheet: Sheet) => Rule
   columnBody(sheet, importFlagCol(name)).setDataValidation(SpreadsheetApp.newDataValidation().requireCheckbox().build());
   syncImportFlags(name);
   protectAutoColumns(sheet, columns);
+  ensureFilter(sheet);
   // エラー (赤) → 警告 (黄) → 取り込み行 (灰) の順に優先する
   sheet.setConditionalFormatRules([...configure(sheet), importedRule(sheet, name)]);
   protectImportedRows(name);
@@ -348,6 +349,7 @@ const setupEffort = () =>
 const setupPjSummary = (): void => {
   const sheet = sheetOf(SHEET.PJ_SUMMARY);
   applyColumns(sheet, PJ_SUMMARY_COLUMNS);
+  ensureFilter(sheet);
   protectWholeSheet(sheet);
   /** 条件付き書式の適用範囲 */
   const body = sheet.getRange("A2:L");
@@ -387,11 +389,12 @@ const setupMemberLoad = (): void => {
   ]);
   sheet.getRange("C1").setFormula(`=TRANSPOSE(FILTER(${periods},${periods}<>""))`);
   sheet.getRange("C2").setFormula(`=TRANSPOSE(FILTER(${ref(SHEET.SETTINGS, "H2:H")},${periods}<>""))`);
-  sheet.getRange("A3").setFormula(`=IFERROR(FILTER({${member("A2:A")},${member("B2:B")}},${member("A2:A")}<>""),"")`);
+  // メンバID の順に並べる (C3 の m と同じ順にすること)
+  sheet.getRange("A3").setFormula(`=IFERROR(SORT(FILTER({${member("A2:A")},${member("B2:B")}},${member("A2:A")}<>""),1,TRUE),"")`);
   sheet
     .getRange("C3")
     .setFormula(
-      `=IFERROR(LET(m,FILTER(${member("A2:A")},${member("A2:A")}<>""),p,FILTER(${periods},${periods}<>""),` +
+      `=IFERROR(LET(m,SORT(FILTER(${member("A2:A")},${member("A2:A")}<>"")),p,FILTER(${periods},${periods}<>""),` +
         `MAKEARRAY(ROWS(m),ROWS(p),LAMBDA(r,c,SUMIFS(${ref(SHEET.EFFORT, "D2:D")},${ref(SHEET.EFFORT, "A2:A")},INDEX(m,r),${ref(SHEET.EFFORT, "C2:C")},INDEX(p,c))))),"")`,
     );
   SpreadsheetApp.flush();

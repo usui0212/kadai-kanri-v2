@@ -7,12 +7,14 @@ import type { ServerApi } from "../shared/api";
 import { getInputSheet } from "../shared/sheets";
 import type { InputSheetName } from "../shared/types";
 import { importCsv, previewImport } from "./csvImport";
-import { openApp } from "./dialogs";
+import { openApp, openSidebar } from "./dialogs";
 import { syncEffortRows, syncMessage } from "./effortSync";
 import { guardImportedRows } from "./importGuard";
 import { SHEET } from "./layout";
 import { addMonths, writeHolidays } from "./periods";
 import { buildScheduleSheet } from "./schedule";
+import { SEARCH_TARGETS, jumpTo, search } from "./search";
+import { sortAllSheets } from "./sortSheets";
 import { afterPeriodsChanged, setupAll } from "./setup";
 import { getSheetOrThrow, ss } from "./sheet";
 
@@ -21,9 +23,11 @@ import { getSheetOrThrow, ss } from "./sheet";
 export const onOpen = () => {
   SpreadsheetApp.getUi()
     .createMenu("課題管理表V2")
+    .addItem("検索", "showSearchSidebar")
     .addItem("CSVインポート", "showDialogForImport")
     .addItem("スケジュール表を更新", "generateScheduleSheet")
     .addItem("工数入力の行を作成 (PJメンバ割当から)", "createEffortRows")
+    .addItem("並べ替え (PJコード・メンバID・期間の順)", "sortSheets")
     .addSeparator()
     .addItem("初期設定 (シート作成・書式の掛け直し)", "setupV2")
     .addItem("期間を 6 か月分追加", "addSixMonths")
@@ -62,6 +66,16 @@ const syncAfterAssignEdit = (e: GoogleAppsScript.Events.SheetsOnEdit) => {
 /** メニュー「CSVインポート」: CSV インポート画面をダイアログで開く */
 export const showDialogForImport = () => {
   openApp({ view: "import" }, "CSVインポート", 720, 640);
+};
+
+/** メニュー「検索」: 検索画面をサイドバーで開く */
+export const showSearchSidebar = () => {
+  openSidebar({ view: "search" }, "検索");
+};
+
+/** メニュー「並べ替え」: 入力シートをキー (PJコード・メンバID・期間) の順に並べ替える */
+export const sortSheets = () => {
+  ss().toast(sortAllSheets(), "課題管理表V2", 8);
 };
 
 /** メニュー「初期設定」: シートの作成と書式の掛け直し (データは消さない) */
@@ -118,6 +132,29 @@ export const processCsvImport = (csvText: string, target: InputSheetName) => {
   return importCsv(csvText, getInputSheet(target).name);
 };
 
+/**
+ * 検索できるシートの名前。
+ * @returns シート名の配列
+ */
+export const getSearchSheets = () => SEARCH_TARGETS.map(({ sheet }) => sheet);
+
+/**
+ * シートを検索する。
+ * @param query 検索文字列 (空白区切りで AND)
+ * @param target 検索するシート名 (空文字ならすべて)
+ * @returns 当たった行と総数
+ */
+export const searchSheets = (query: string, target: string) => search(query, target);
+
+/**
+ * シートの行へ移動する。
+ * @param sheet シート名
+ * @param row 行番号
+ */
+export const jumpToRow = (sheet: string, row: number) => {
+  jumpTo(sheet, row);
+};
+
 /** クライアントが呼ぶ API がすべて実装されていることをコンパイル時に検査するためのダミー */
-const _api: ServerApi = { previewCsvImport, processCsvImport };
+const _api: ServerApi = { previewCsvImport, processCsvImport, getSearchSheets, searchSheets, jumpToRow };
 void _api;

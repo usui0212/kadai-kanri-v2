@@ -9,12 +9,12 @@ const getInjectedBoot = (): Maybe<BootParams> =>
   fromNullable((window as Window & { __BOOT__?: BootParams }).__BOOT__);
 
 /**
- * 開発時: URL クエリ (?view=import) から作る。
+ * 開発時: URL クエリ (?view=import / ?view=search) から作る。
  * @returns 起動パラメータの Some、クエリが無い・知らない画面なら None
  */
 const getBootFromQuery = (): Maybe<BootParams> =>
   fromString(new URLSearchParams(window.location.search).get("view")).flatMap(
-    (view): Maybe<BootParams> => (view === "import" ? some({ view }) : none),
+    (view): Maybe<BootParams> => (view === "import" || view === "search" ? some({ view }) : none),
   );
 
 /**

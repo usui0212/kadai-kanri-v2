@@ -30,6 +30,7 @@ const SECTIONS: PanelSection[] = [
   {
     title: "日常の操作",
     buttons: [
+      { image: "SEARCH", fn: "showSearchSidebar", description: "キーワード (PJコード・メンバID・名前・PJ名など) で全シートを検索します。結果をクリックするとその行へ移動します。" },
       { image: "IMPORT", fn: "showDialogForImport", description: "CSV ファイルを入力シートに取り込みます (取り込み前に結果を確認できます)。" },
       { image: "SCHEDULE", fn: "generateScheduleSheet", description: "「スケジュール表」シートを最新のデータで作り直します。" },
       {
@@ -37,6 +38,11 @@ const SECTIONS: PanelSection[] = [
         fn: "createEffortRows",
         description:
           "PJメンバ割当に合わせて、メンバ工数入力に 今の期間から先の行を作ります (割当から外れた工数が空の行は消します)。割当の編集時にも自動で行われます。",
+      },
+      {
+        image: "SORT",
+        fn: "sortSheets",
+        description: "入力シートを並べ替えます (マスタ: ID・コード順 / 割当: PJコード→メンバID / 工数: メンバID→PJコード→期間)。CSV 取込行と手入力の行はそれぞれの中で並べ替えます。",
       },
     ],
   },

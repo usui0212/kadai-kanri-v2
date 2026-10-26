@@ -1,3 +1,4 @@
+import type { SearchResult } from "./search";
 import type { ImportPreview, InputSheetName } from "./types";
 
 /**
@@ -10,4 +11,10 @@ export type ServerApi = {
   previewCsvImport: (csvText: string, target: InputSheetName) => ImportPreview;
   /** CSV を取り込む */
   processCsvImport: (csvText: string, target: InputSheetName) => string;
+  /** 検索できるシートの名前 (検索画面のプルダウン用) */
+  getSearchSheets: () => string[];
+  /** シートを検索する (target が空文字ならすべてのシート) */
+  searchSheets: (query: string, target: string) => SearchResult;
+  /** シートの行へ移動する */
+  jumpToRow: (sheet: string, row: number) => void;
 };

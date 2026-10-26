@@ -5,7 +5,8 @@
  * - CSV で取り込んだ行 (取込ID のある行) には触らない
  * - 変更があったときは、手入力の行を メンバID → PJコード → 期間 の順に並べ直す
  */
-import { naturalCompare } from "./sheets";
+import { INPUT_SHEETS } from "./sheets";
+import { rowComparator } from "./sortRows";
 import type { CellValue, ExistingRow } from "./importPlan";
 
 /** PJメンバ割当の 1 行 */
@@ -106,20 +107,9 @@ export const planEffortSync = ({ assignments, periodLabels, targetPeriods, rows 
     }),
   );
 
-  /** 期間の並び順 (設定シートに無い期間は最後) */
-  const periodOrder = new Map(periodLabels.map((label, i) => [label, i]));
-  /**
-   * 期間の並び順の番号。
-   * @param label 期間のラベル
-   * @returns 番号
-   */
-  const orderOf = (label: string) => periodOrder.get(label) ?? Number.MAX_SAFE_INTEGER;
-  /** 同期後の手入力の行 (メンバID → PJコード → 期間 の順) */
+  /** 同期後の手入力の行 (メンバID → PJコード → 期間 の順。shared/sortRows.ts) */
   const manual = [...kept.map(({ values }) => values.map((v) => (typeof v === "number" ? v : text(v)))), ...added].sort(
-    (a, b) =>
-      naturalCompare(text(a[0]), text(b[0])) ||
-      naturalCompare(text(a[1]), text(b[1])) ||
-      orderOf(text(a[2])) - orderOf(text(b[2])),
+    rowComparator(INPUT_SHEETS.メンバ工数入力, periodLabels),
   );
 
   /** 消した行の数 */

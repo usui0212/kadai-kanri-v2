@@ -271,12 +271,12 @@ const ratio = (label: string, numerCol: string) =>
     "0.0%",
   );
 
-/** PJ集計シートの列 (A〜D 列は PJマスタを FILTER で写し、その右に集計列を置く) */
+/** PJ集計シートの列 (A〜D 列は PJマスタを FILTER で写して PJコード順に SORT し、その右に集計列を置く) */
 export const PJ_SUMMARY_COLUMNS: SheetColumn[] = [
   auto(
     "PJコード",
     100,
-    `={"PJコード","PJ名","見積費用","見積工数";IFERROR(FILTER(${ref(SHEET.PJ, "A2:D")},${ref(SHEET.PJ, "A2:A")}<>""),{"","","",""})}`,
+    `={"PJコード","PJ名","見積費用","見積工数";IFERROR(SORT(FILTER(${ref(SHEET.PJ, "A2:D")},${ref(SHEET.PJ, "A2:A")}<>""),1,TRUE),{"","","",""})}`,
   ),
   { label: "PJ名", kind: "auto", width: 200, spill: true },
   { label: "見積費用", kind: "auto", width: 110, format: "#,##0", spill: true },

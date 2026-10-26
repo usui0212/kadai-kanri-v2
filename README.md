@@ -62,9 +62,11 @@ npm run deploy     # build → clasp push --force
 
 | メニュー             | 関数                    | 内容                                          |
 | -------------------- | ----------------------- | --------------------------------------------- |
+| 検索                 | `showSearchSidebar`     | 検索サイドバーを開く                          |
 | CSVインポート        | `showDialogForImport`   | CSV を確認してから取り込む                    |
 | スケジュール表を更新 | `generateScheduleSheet` | スケジュール表シートを作り直す                |
 | 工数入力の行を作成   | `createEffortRows`      | PJメンバ割当に合わせて工数入力の行を作る・消す |
+| 並べ替え             | `sortSheets`            | 入力シートをキーの順に並べ替える              |
 | 初期設定             | `setupV2`               | シート作成・書式の掛け直し (データは消さない) |
 | 期間を 6 か月分追加  | `addSixMonths`          | 設定シートに期間を追加                        |
 | 祝日を取り直す       | `refreshHolidays`       | 日本の祝日を Google カレンダーから取得        |
@@ -76,6 +78,10 @@ npm run deploy     # build → clasp push --force
 
 PJメンバ割当 → メンバ工数入力 の行の同期は `shared/effortSync.ts` (計画・テストあり) と `server/effortSync.ts` (読み書き) です。
 onEdit (PJメンバ割当の A・B 列)・CSV 取り込み (割当・工数)・期間の追加・メニューから呼ばれます。
+
+並べ替えは `shared/sortRows.ts` (キーの比較) と `server/sortSheets.ts` (取込行・手入力の行をそれぞれの位置の中で並べ替え、
+取込行は「_取込データ」の行番号と保護も付け直す)。行の書き直しは `server/rows.ts` の `writeRowsAt` を共通で使います。
+検索は `shared/search.ts` (判定) / `server/search.ts` (読み込み・移動) / `client/views/SearchView.tsx` (サイドバー) です。
 
 ## CSV インポート
 

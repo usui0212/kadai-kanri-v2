@@ -73,6 +73,6 @@ export type ImportPreview = {
 
 /** サーバーからダイアログ表示時に渡される起動パラメータ */
 export type BootParams = {
-  /** 表示する画面 */
-  view: "import";
+  /** 表示する画面 (import: CSV インポート / search: 検索) */
+  view: "import" | "search";
 };

@@ -1,6 +1,7 @@
 import type { BootParams } from "../shared/types";
 import { getBootParams } from "./lib/boot";
 import { ImportView } from "./views/ImportView";
+import { SearchView } from "./views/SearchView";
 
 /**
  * 起動パラメータに応じた画面。
@@ -10,6 +11,8 @@ const View = ({ boot }: { boot: BootParams }) => {
   switch (boot.view) {
     case "import":
       return <ImportView />;
+    case "search":
+      return <SearchView />;
   }
 };
 
@@ -20,6 +23,9 @@ const DevIndex = () => (
     <ul className="list-disc space-y-1 pl-5 text-blue-600 [&_a]:underline">
       <li>
         <a href="?view=import">CSVインポート</a>
+      </li>
+      <li>
+        <a href="?view=search">検索 (サイドバー)</a>
       </li>
     </ul>
   </div>

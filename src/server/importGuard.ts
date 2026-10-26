@@ -76,6 +76,21 @@ export const saveSnapshot = (name: InputSheetName, entries: SnapshotEntry[]): vo
 };
 
 /**
+ * 取り込み行を並べ替えたあと、「_取込データ」シートの行番号を付け直す。
+ * @param name 入力シートの名前
+ * @param rowOf 取込ID → 新しい行番号
+ */
+export const updateSnapshotRows = (name: InputSheetName, rowOf: ReadonlyMap<string, number>): void => {
+  getSheet(SHEET.SNAPSHOT).ifSome((sheet) => {
+    const rows = readSnapshotRows(sheet);
+    if (rows.length === 0) return;
+    /** 「行」列 (C 列) の新しい値 */
+    const updated = rows.map(([id, sheetName, row]) => [str(sheetName) === name ? (rowOf.get(str(id)) ?? row) : row]);
+    sheet.getRange(2, 3, updated.length, 1).setValues(updated);
+  });
+};
+
+/**
  * 「値」列の JSON を入力列の値の配列に戻す。
  * @param json 「値」列のセルの値
  * @returns 値の配列 (JSON として読めなければ空配列)

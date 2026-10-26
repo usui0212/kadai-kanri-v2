@@ -6,7 +6,8 @@
  * - フラグの立った行は importGuard.ts の仕組みで手で変更できなくなる
  */
 import { parseCsv } from "../shared/csv";
-import { planImport, type ExistingRow, type ImportPlan } from "../shared/importPlan";
+import { planImport, type CellValue, type ExistingRow, type ImportPlan } from "../shared/importPlan";
+import { sortedOrder } from "../shared/sortRows";
 import { IMPORT_META_LABELS, getInputSheet } from "../shared/sheets";
 import type { ImportPreview, InputSheetDef, InputSheetName } from "../shared/types";
 import { assertCanReprotect, protectImportedRows, saveSnapshot } from "./importGuard";
@@ -14,7 +15,7 @@ import { IMPORT_META_COLUMN_COUNT, NUMBER_FORMATS, SHEET, importIdCol } from "./
 import { readPeriods } from "./periods";
 import { syncEffortRowsUnlocked, syncMessage } from "./effortSync";
 import { buildScheduleSheet } from "./schedule";
-import { getDataRows, getSheetOrThrow, str, withoutValidation, zip, type Row } from "./sheet";
+import { getDataRows, getSheetOrThrow, refreshFilter, str, withoutValidation, zip, type Row } from "./sheet";
 
 /** 確認画面に表示する先頭の行数 */
 const SAMPLE_ROWS = 5;
@@ -138,10 +139,13 @@ export const importCsv = (csvText: string, target: InputSheetName): string => {
     /** 取込ID の接頭辞 */
     const batch = batchId(now);
 
-    /** CSV から取り込む行 */
-    const imported: Row[] = plan.rows;
-    /** 残す手入力の行 */
-    const kept: Row[] = plan.keptManual.map(({ values }) => [...values]);
+    /** 期間のラベル (並べ替えの順番に使う) */
+    const periodLabels = readPeriods().map(({ label }) => label);
+    /** CSV から取り込む行 (キーの順に並べ替える。shared/sortRows.ts) */
+    const imported: CellValue[][] = sortedOrder(def, periodLabels, plan.rows).map((i) => plan.rows[i] ?? []);
+    /** 残す手入力の行 (キーの順に並べ替える) */
+    const keptValues = plan.keptManual.map(({ values }) => [...values]);
+    const kept: Row[] = sortedOrder(def, periodLabels, keptValues).map((i) => keptValues[i] ?? []);
     /** 書き込む入力列の値 (取り込み行 → 手入力の行の順) */
     const inputValues = [...imported, ...kept];
     /** 取り込み行の取込ID (yyyyMMdd-HHmmss-0001 形式) */
@@ -158,7 +162,10 @@ export const importCsv = (csvText: string, target: InputSheetName): string => {
     }
     /** 必要な行数 (見出し行を含む) */
     const needRows = inputValues.length + 1;
-    if (sheet.getMaxRows() < needRows) sheet.insertRowsAfter(sheet.getMaxRows(), needRows - sheet.getMaxRows());
+    if (sheet.getMaxRows() < needRows) {
+      sheet.insertRowsAfter(sheet.getMaxRows(), needRows - sheet.getMaxRows());
+      refreshFilter(sheet);
+    }
 
     if (inputValues.length > 0) {
       /** 入力列の表示形式 (文字列の列は先頭の 0 が消えないよう @ にする。値より先に設定する) */
@@ -172,7 +179,7 @@ export const importCsv = (csvText: string, target: InputSheetName): string => {
 
     saveSnapshot(
       def.name,
-      plan.rows.map((values, i) => ({ id: str(ids.slice(i, i + 1).pop()), row: i + 2, importedAt: now, values })),
+      imported.map((values, i) => ({ id: str(ids.slice(i, i + 1).pop()), row: i + 2, importedAt: now, values })),
     );
     /** 取込担当者のうち、保護の編集者に追加できなかったメールアドレス */
     const invalidEditors = protectImportedRows(def.name);

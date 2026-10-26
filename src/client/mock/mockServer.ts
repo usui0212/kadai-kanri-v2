@@ -5,8 +5,9 @@
 import type { ServerApi } from "../../shared/api";
 import { parseCsv } from "../../shared/csv";
 import { planImport, type ExistingRow } from "../../shared/importPlan";
-import { getInputSheet } from "../../shared/sheets";
-import type { InputSheetName, PeriodDef } from "../../shared/types";
+import { searchRows } from "../../shared/search";
+import { INPUT_SHEETS, getInputSheet } from "../../shared/sheets";
+import { INPUT_SHEET_NAMES, type InputSheetName, type PeriodDef } from "../../shared/types";
 
 /** 期間 (2026年10月から 12 か月分) */
 const periods: PeriodDef[] = Array.from({ length: 12 }).flatMap((_, i) => {
@@ -83,5 +84,22 @@ export const mockServer: ServerApi = {
       ...result.keptManual,
     ];
     return `「${target}」に ${result.rows.length} 件を取り込みました。(モック)`;
+  },
+  /** 検索できるシートの名前 */
+  getSearchSheets: () => [...INPUT_SHEET_NAMES],
+  /** メモリ上の入力シートを検索する */
+  searchSheets: (query, target) =>
+    searchRows(
+      INPUT_SHEET_NAMES.filter((name) => target === "" || name === target).map((name) => ({
+        sheet: name,
+        headers: INPUT_SHEETS[name].inputs.map(({ label }) => label),
+        firstRow: 2,
+        rows: sheets[name].map(({ values }) => values.map(String)),
+      })),
+      query,
+    ),
+  /** 行へ移動する (開発時は何もしない) */
+  jumpToRow: (sheet, row) => {
+    console.info(`(モック) ${sheet} の ${row} 行目へ移動`);
   },
 };

@@ -113,3 +113,41 @@ export const withoutValidation = <T>(range: Range, fn: () => T): T => {
     }
   }
 };
+
+/**
+ * 見出し (1 行目) にフィルタを付ける。シート全体 (全行・全列) を対象にする。
+ * すでにフィルタがあり、範囲が足りない (行を足した・列が変わった) ときは、絞り込みの条件を残したまま付け直す。
+ * @param sheet 対象のシート
+ */
+export const ensureFilter = (sheet: Sheet): void => {
+  /** フィルタを付ける範囲 (シート全体) */
+  const range = sheet.getRange(1, 1, sheet.getMaxRows(), sheet.getMaxColumns());
+  const filter = sheet.getFilter();
+  if (filter === null) {
+    range.createFilter();
+    return;
+  }
+  /** 今のフィルタの範囲 */
+  const current = filter.getRange();
+  if (current.getRow() === 1 && current.getColumn() === 1 && current.getNumRows() === range.getNumRows() && current.getNumColumns() === range.getNumColumns()) {
+    return;
+  }
+  /** 今の絞り込みの条件 (列番号 → 条件) */
+  const criteria = Array.from({ length: current.getNumColumns() }, (_, i) => current.getColumn() + i).flatMap((col) => {
+    const c = filter.getColumnFilterCriteria(col);
+    return c === null ? [] : [[col, c] as const];
+  });
+  filter.remove();
+  const created = range.createFilter();
+  criteria
+    .filter(([col]) => col <= range.getNumColumns())
+    .forEach(([col, c]) => created.setColumnFilterCriteria(col, c));
+};
+
+/**
+ * フィルタがあれば、範囲がシート全体になるよう付け直す (行を足したあとに呼ぶ)。
+ * @param sheet 対象のシート
+ */
+export const refreshFilter = (sheet: Sheet): void => {
+  if (sheet.getFilter() !== null) ensureFilter(sheet);
+};
