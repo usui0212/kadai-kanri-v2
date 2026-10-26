@@ -155,6 +155,19 @@ const AUTO_COLUMNS: Record<InputSheetName, SheetColumn[]> = {
     ),
   ],
   メンバ工数入力: [
+    // 工数を入力するときに見えるよう、入力列のすぐ右に置く
+    {
+      ...auto(
+        "稼働余裕",
+        80,
+        `={"稼働余裕";MAP(A2:A,C2:C,LAMBDA(m,p,IF(OR(m="",p=""),"",` +
+          `IFERROR(VLOOKUP(p,${ref(SHEET.SETTINGS, "E:H")},4,FALSE)-SUMIFS(D2:D,A2:A,m,C2:C,p),""))))}`,
+        '+0.0#;[Red]-0.0#;0',
+      ),
+      note:
+        "そのメンバのその期間の、あと何人日入れられるか (= 営業日数 − 全 PJ の予定工数の合計)。\n" +
+        "マイナス (赤) は営業日数を超えています。0 (黄色) はちょうど埋まっています。自動計算の列です。入力しないでください。",
+    },
     lookup("名前", "A", SHEET.MEMBER, 2, 120),
     lookup("PJ名", "B", SHEET.PJ, 2, 180),
     auto(
@@ -289,8 +302,8 @@ export const PJ_SUMMARY_COLUMNS: SheetColumn[] = [
   ),
   sumByPj("予定工数", "D", "#,##0.0#", 80),
   sumByPj("実績工数", "E", "#,##0.0#", 80),
-  sumByPj("予定費用", "H", "#,##0", 110),
-  sumByPj("実績費用", "I", "#,##0", 110),
+  sumByPj("予定費用", "I", "#,##0", 110),
+  sumByPj("実績費用", "J", "#,##0", 110),
   ratio("予定消化率", "H"),
   ratio("実績消化率", "I"),
   auto(

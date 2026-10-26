@@ -3,6 +3,7 @@
  * 何度実行してもデータは消さない (メンバ稼働状況シートだけは毎回作り直す)。
  */
 import { fromNullable } from "../shared/maybe";
+import { IMPORT_META_LABELS } from "../shared/sheets";
 import type { InputSheetName } from "../shared/types";
 import { assertCanReprotect, protectImportedRows, syncImportFlags } from "./importGuard";
 import {
@@ -12,6 +13,7 @@ import {
   SHEET,
   colLetter,
   importFlagCol,
+  importIdCol,
   inputSheetColumns,
   ref,
   type SheetColumn,
@@ -260,6 +262,23 @@ const importedRule = (sheet: Sheet, name: InputSheetName): Rule => {
 };
 
 /**
+ * 自動計算列を増やしたとき、取込ID・取込日時・CSV取込 の列 (データあり) を右にずらす。
+ * 古い位置のままだと、新しい自動計算列の数式で取込ID が上書きされるため、足りない分の列を手前に挿入する。
+ * @param sheet 入力シート
+ * @param name 入力シートの名前
+ */
+const migrateMetaColumns = (sheet: Sheet, name: InputSheetName): void => {
+  if (sheet.getLastRow() === 0) return;
+  /** 1 行目の見出し */
+  const [headers = []] = sheet.getRange(1, 1, 1, sheet.getMaxColumns()).getValues();
+  /** 今の取込ID の列番号 (無ければ 0) */
+  const found = headers.findIndex((h) => str(h) === IMPORT_META_LABELS[0]) + 1;
+  /** 正しい取込ID の列番号 */
+  const expected = importIdCol(name);
+  if (found > 0 && found < expected) sheet.insertColumnsBefore(found, expected - found);
+};
+
+/**
  * 入力シートの共通設定 (列・保護・条件付き書式) を行う。
  * @param name 入力シートの名前
  * @param configure シート固有の設定 (入力規則など) を行い、条件付き書式のルールを返す関数
@@ -267,6 +286,7 @@ const importedRule = (sheet: Sheet, name: InputSheetName): Rule => {
 const setupInputSheet = (name: InputSheetName, configure: (sheet: Sheet) => Rule[]): void => {
   const sheet = sheetOf(name);
   assertCanReprotect(name);
+  migrateMetaColumns(sheet, name);
   /** 入力シートの全列 */
   const columns = inputSheetColumns(name);
   applyColumns(sheet, columns);
@@ -332,15 +352,21 @@ const setupEffort = () =>
     columnBody(sheet, 1).setDataValidation(dropdown(memberIds(), "メンバマスタにあるメンバIDを選んでください"));
     columnBody(sheet, 2).setDataValidation(dropdown(pjCodes(), "PJマスタにある PJコードを選んでください"));
     columnBody(sheet, 3).setDataValidation(dropdown(periodLabels(), "設定シートの期間から選んでください"));
-    /** 工数 (予定・実績) の入力規則 */
     /** 工数 (予定・実績) の入力規則のヘルプ */
     const daysHelp = "0 以上の数値 (人日) を入力してください";
     columnBody(sheet, 4).setDataValidation(nonNegative(4, daysHelp));
     columnBody(sheet, 5).setDataValidation(nonNegative(5, daysHelp));
     sheet.setFrozenColumns(3);
     /** 条件付き書式の適用範囲 */
-    const body = sheet.getRange("A2:J");
-    return [formulaRule(body, '=$J2="重複"', COLOR.ERROR), formulaRule(body, '=$J2="未割当"', COLOR.WARN)];
+    const body = sheet.getRange("A2:K");
+    /** 稼働余裕の列 (マイナスは赤、0 は黄。行全体の色より優先する) */
+    const slack = sheet.getRange("F2:F");
+    return [
+      formulaRule(slack, "=AND(ISNUMBER(F2),F2<0)", COLOR.ERROR, "#cc0000"),
+      formulaRule(slack, "=AND(ISNUMBER(F2),F2=0)", COLOR.WARN),
+      formulaRule(body, '=$K2="重複"', COLOR.ERROR),
+      formulaRule(body, '=$K2="未割当"', COLOR.WARN),
+    ];
   });
 
 // ---------------------------------------------------------------- PJ集計
