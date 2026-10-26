@@ -5,6 +5,8 @@ import { fromNullable, fromString, type Maybe } from "../shared/maybe";
 export type Row = unknown[];
 /** シート (GoogleAppsScript.Spreadsheet.Sheet の別名) */
 export type Sheet = GoogleAppsScript.Spreadsheet.Sheet;
+/** セル範囲 (GoogleAppsScript.Spreadsheet.Range の別名) */
+export type Range = GoogleAppsScript.Spreadsheet.Range;
 
 /**
  * 操作対象のスプレッドシート。
@@ -85,4 +87,29 @@ export const zip = <A, B>(as: readonly A[], bs: readonly B[]): Array<[A, Maybe<N
   /** bs を先頭から順に取り出すイテレーター */
   const it = bs[Symbol.iterator]();
   return as.map((a) => [a, fromNullable(it.next().value as B | undefined)]);
+};
+
+/**
+ * 範囲の入力規則を一時的に外して処理を行い、終わったら元に戻す。
+ * 「無効なデータを拒否」の入力規則がある範囲に setValues すると、規則に合わない値
+ * (マスタに未登録の ID など。警告として取り込みを許しているもの) で例外になるため、スクリプトが書き込むときに使う。
+ * 規則を戻すときにも、規則に合わない値があると例外になることがある。その場合は該当範囲の規則を
+ * 「警告を表示」(無効なデータを許可) にして戻す (規則に合わないセルには赤い三角が付く)。
+ * @param range 書き込む範囲
+ * @param fn 書き込む処理
+ * @returns fn の戻り値
+ */
+export const withoutValidation = <T>(range: Range, fn: () => T): T => {
+  /** 元の入力規則 (セルごと。規則の無いセルは null) */
+  const rules = range.getDataValidations();
+  range.clearDataValidations();
+  try {
+    return fn();
+  } finally {
+    try {
+      range.setDataValidations(rules);
+    } catch {
+      range.setDataValidations(rules.map((row) => row.map((rule) => (rule === null ? null : rule.copy().setAllowInvalid(true).build()))));
+    }
+  }
 };

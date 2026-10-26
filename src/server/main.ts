@@ -8,6 +8,7 @@ import { getInputSheet } from "../shared/sheets";
 import type { InputSheetName } from "../shared/types";
 import { importCsv, previewImport } from "./csvImport";
 import { openApp } from "./dialogs";
+import { syncEffortRows, syncMessage } from "./effortSync";
 import { guardImportedRows } from "./importGuard";
 import { SHEET } from "./layout";
 import { addMonths, writeHolidays } from "./periods";
@@ -22,6 +23,7 @@ export const onOpen = () => {
     .createMenu("課題管理表V2")
     .addItem("CSVインポート", "showDialogForImport")
     .addItem("スケジュール表を更新", "generateScheduleSheet")
+    .addItem("工数入力の行を作成 (PJメンバ割当から)", "createEffortRows")
     .addSeparator()
     .addItem("初期設定 (シート作成・書式の掛け直し)", "setupV2")
     .addItem("期間を 6 か月分追加", "addSixMonths")
@@ -36,6 +38,24 @@ export const onOpen = () => {
  */
 export const onEdit = (e: GoogleAppsScript.Events.SheetsOnEdit) => {
   guardImportedRows(e);
+  syncAfterAssignEdit(e);
+};
+
+/**
+ * PJメンバ割当の PJコード・メンバID を編集したら、メンバ工数入力の行を作り直す。
+ * (行の削除は onEdit で検知できないため、メニュー / ボタンの「工数入力の行を作成」を使う)
+ * @param e 編集イベント
+ */
+const syncAfterAssignEdit = (e: GoogleAppsScript.Events.SheetsOnEdit) => {
+  const { range } = e;
+  if (range.getSheet().getName() !== SHEET.ASSIGN) return;
+  if (range.getColumn() > 2 || range.getLastRow() < 2) return;
+  try {
+    const message = syncMessage(syncEffortRows());
+    if (message !== "") ss().toast(message, "課題管理表V2", 5);
+  } catch (err) {
+    ss().toast(`メンバ工数入力の行を作れませんでした: ${String(err)}`, "課題管理表V2", 10);
+  }
 };
 
 // ---------- メニューから呼ぶ処理 ----------
@@ -54,7 +74,16 @@ export const setupV2 = () => {
 export const addSixMonths = () => {
   addMonths(getSheetOrThrow(SHEET.SETTINGS), 6);
   afterPeriodsChanged();
-  ss().toast("期間を 6 か月分追加しました。", "課題管理表V2", 5);
+  /** 追加した期間に合わせてメンバ工数入力の行を足した結果 */
+  const message = syncMessage(syncEffortRows());
+  ss().toast(["期間を 6 か月分追加しました。", message].filter((m) => m !== "").join("\n"), "課題管理表V2", 5);
+};
+
+/** メニュー「工数入力の行を作成」: PJメンバ割当に合わせて、メンバ工数入力の行を作る・消す */
+export const createEffortRows = () => {
+  /** 同期の結果のメッセージ */
+  const message = syncMessage(syncEffortRows());
+  ss().toast(message !== "" ? message : "メンバ工数入力は PJメンバ割当と一致しています (変更なし)。", "課題管理表V2", 5);
 };
 
 /** メニュー「祝日を取り直す」: Google カレンダーから祝日を読み直す */

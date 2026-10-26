@@ -134,12 +134,21 @@ const uniqueKey = (label: string) =>
     .build();
 
 /**
- * 0 以上の数値だけを許す入力規則。
+ * 空欄か 0 以上の数値だけを許す入力規則。
+ * (requireNumberGreaterThanOrEqualTo は、スクリプトが空欄を書き込んだセルも違反として例外にするため、数式で判定する)
+ * @param col 列番号 (1 始まり。2 行目から下に適用する)
  * @param helpText 規則に合わないときのヘルプ
  * @returns 入力規則
  */
-const nonNegative = (helpText: string) =>
-  SpreadsheetApp.newDataValidation().requireNumberGreaterThanOrEqualTo(0).setAllowInvalid(false).setHelpText(helpText).build();
+const nonNegative = (col: number, helpText: string) => {
+  /** 適用範囲の左上のセル (2 行目) */
+  const cell = `${colLetter(col)}2`;
+  return SpreadsheetApp.newDataValidation()
+    .requireFormulaSatisfied(`=OR(${cell}="",AND(ISNUMBER(${cell}),${cell}>=0))`)
+    .setAllowInvalid(false)
+    .setHelpText(helpText)
+    .build();
+};
 
 /**
  * 数式で判定する条件付き書式のルール。
@@ -293,7 +302,7 @@ const setupMember = () =>
     columnBody(sheet, 5).setDataValidation(
       SpreadsheetApp.newDataValidation().requireValueInList(["社員", "BP"], true).setAllowInvalid(false).build(),
     );
-    columnBody(sheet, 6).setDataValidation(nonNegative("0 以上の数値を入力してください"));
+    columnBody(sheet, 6).setDataValidation(nonNegative(6, "0 以上の数値を入力してください"));
     return [
       formulaRule(sheet.getRange("A2:F"), '=AND($A2<>"",COUNTIF($A:$A,$A2)>1)', COLOR.ERROR),
       formulaRule(sheet.getRange("F2:F"), '=AND($A2<>"",$F2="")', COLOR.WARN),
@@ -304,7 +313,7 @@ const setupMember = () =>
 const setupPj = () =>
   setupInputSheet(SHEET.PJ, (sheet) => {
     columnBody(sheet, 1).setDataValidation(uniqueKey("PJコード"));
-    columnBody(sheet, 3).setDataValidation(nonNegative("0 以上の数値を入力してください"));
+    columnBody(sheet, 3).setDataValidation(nonNegative(3, "0 以上の数値を入力してください"));
     return [formulaRule(sheet.getRange("A2:C"), '=AND($A2<>"",COUNTIF($A:$A,$A2)>1)', COLOR.ERROR)];
   });
 
@@ -323,9 +332,10 @@ const setupEffort = () =>
     columnBody(sheet, 2).setDataValidation(dropdown(pjCodes(), "PJマスタにある PJコードを選んでください"));
     columnBody(sheet, 3).setDataValidation(dropdown(periodLabels(), "設定シートの期間から選んでください"));
     /** 工数 (予定・実績) の入力規則 */
-    const days = nonNegative("0 以上の数値 (人日) を入力してください");
-    columnBody(sheet, 4).setDataValidation(days);
-    columnBody(sheet, 5).setDataValidation(days);
+    /** 工数 (予定・実績) の入力規則のヘルプ */
+    const daysHelp = "0 以上の数値 (人日) を入力してください";
+    columnBody(sheet, 4).setDataValidation(nonNegative(4, daysHelp));
+    columnBody(sheet, 5).setDataValidation(nonNegative(5, daysHelp));
     sheet.setFrozenColumns(3);
     /** 条件付き書式の適用範囲 */
     const body = sheet.getRange("A2:J");

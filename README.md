@@ -64,6 +64,7 @@ npm run deploy     # build → clasp push --force
 | -------------------- | ----------------------- | --------------------------------------------- |
 | CSVインポート        | `showDialogForImport`   | CSV を確認してから取り込む                    |
 | スケジュール表を更新 | `generateScheduleSheet` | スケジュール表シートを作り直す                |
+| 工数入力の行を作成   | `createEffortRows`      | PJメンバ割当に合わせて工数入力の行を作る・消す |
 | 初期設定             | `setupV2`               | シート作成・書式の掛け直し (データは消さない) |
 | 期間を 6 か月分追加  | `addSixMonths`          | 設定シートに期間を追加                        |
 | 祝日を取り直す       | `refreshHolidays`       | 日本の祝日を Google カレンダーから取得        |
@@ -72,6 +73,9 @@ npm run deploy     # build → clasp push --force
 このシートは初期設定 (`setupAll` → `server/panel.ts` の `setupPanel`) で作られ、
 ボタンは画像 (`server/buttonImages.ts` の PNG) に `assignScript` で関数名を割り当てたものです。
 ボタンを増やすときは `panel.ts` の `SECTIONS` に追加し、呼び出す関数を `main.ts` から export してください。
+
+PJメンバ割当 → メンバ工数入力 の行の同期は `shared/effortSync.ts` (計画・テストあり) と `server/effortSync.ts` (読み書き) です。
+onEdit (PJメンバ割当の A・B 列)・CSV 取り込み (割当・工数)・期間の追加・メニューから呼ばれます。
 
 ## CSV インポート
 

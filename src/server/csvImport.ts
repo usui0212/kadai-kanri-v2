@@ -12,8 +12,9 @@ import type { ImportPreview, InputSheetDef, InputSheetName } from "../shared/typ
 import { assertCanReprotect, protectImportedRows, saveSnapshot } from "./importGuard";
 import { IMPORT_META_COLUMN_COUNT, NUMBER_FORMATS, SHEET, importIdCol } from "./layout";
 import { readPeriods } from "./periods";
+import { syncEffortRowsUnlocked, syncMessage } from "./effortSync";
 import { buildScheduleSheet } from "./schedule";
-import { getDataRows, getSheetOrThrow, str, zip, type Row } from "./sheet";
+import { getDataRows, getSheetOrThrow, str, withoutValidation, zip, type Row } from "./sheet";
 
 /** 確認画面に表示する先頭の行数 */
 const SAMPLE_ROWS = 5;
@@ -162,7 +163,10 @@ export const importCsv = (csvText: string, target: InputSheetName): string => {
     if (inputValues.length > 0) {
       /** 入力列の表示形式 (文字列の列は先頭の 0 が消えないよう @ にする。値より先に設定する) */
       const formats = inputValues.map(() => def.inputs.map(({ type }) => NUMBER_FORMATS[type]));
-      sheet.getRange(2, 1, inputValues.length, width).setNumberFormats(formats).setValues(inputValues);
+      /** 入力列の書き込み先 */
+      const target = sheet.getRange(2, 1, inputValues.length, width);
+      // 値は planImport でチェック済み。入力規則 (無効なデータを拒否) に引っかかる空欄や未登録 ID でも書き込めるよう、一時的に規則を外す
+      withoutValidation(target, () => target.setNumberFormats(formats).setValues(inputValues));
       sheet.getRange(2, idCol, metaValues.length, IMPORT_META_COLUMN_COUNT).setValues(metaValues);
     }
 
@@ -173,14 +177,19 @@ export const importCsv = (csvText: string, target: InputSheetName): string => {
     /** 取込担当者のうち、保護の編集者に追加できなかったメールアドレス */
     const invalidEditors = protectImportedRows(def.name);
 
+    /** スケジュール表・メンバ工数入力に関係するシートか */
+    const affectsEffort = def.name === SHEET.ASSIGN || def.name === SHEET.EFFORT;
+    // PJメンバ割当に合わせてメンバ工数入力の行を作り直す (取り込み行には触らない。ロックは取得済み)
+    const synced = affectsEffort ? syncMessage(syncEffortRowsUnlocked()) : "";
     // スケジュール表に関係するシートなら作り直す
-    if (def.name === SHEET.ASSIGN || def.name === SHEET.EFFORT) buildScheduleSheet({ silent: true });
+    if (affectsEffort) buildScheduleSheet({ silent: true });
 
     /** 処理結果のメッセージ (該当しない行は空文字) */
     const lines = [
       `「${def.name}」に ${imported.length} 件を取り込みました。`,
       plan.replacedManual > 0 ? `手入力の行のうち ${plan.replacedManual} 件を CSV の内容で置き換えました。` : "",
       plan.removedImported > 0 ? `前回取り込んだ行のうち ${plan.removedImported} 件は今回の CSV に無いため削除しました。` : "",
+      synced,
       invalidEditors.length > 0
         ? `設定シートの「取込担当者」のうち ${invalidEditors.join(", ")} は保護の編集者に追加できませんでした。メールアドレスを確認してください。`
         : "",

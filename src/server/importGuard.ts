@@ -16,7 +16,7 @@ import { INPUT_SHEETS, isInputSheetName } from "../shared/sheets";
 import type { InputSheetName } from "../shared/types";
 import type { CellValue } from "../shared/importPlan";
 import { IMPORT_META_COLUMN_COUNT, NAMED, SHEET, importFlagCol, importIdCol } from "./layout";
-import { getSheet, ss, str, type Sheet } from "./sheet";
+import { getSheet, ss, str, withoutValidation, type Sheet } from "./sheet";
 
 /** 取り込み行に掛ける保護の説明 (自分で掛けた保護を見分けるのに使う) */
 const PROTECT_IMPORTED = "CSV取込行";
@@ -327,7 +327,9 @@ export const guardImportedRows = (event: EditEvent): void => {
       .map(({ id: value, values, importedAt }) => {
         /** 入力列の数に合わせた値 (足りない分は空欄) */
         const padded = Array.from({ length: width }, (_, i) => fromNullable(values.slice(i, i + 1).pop()).getOrElse(""));
-        sheet.getRange(row, 1, 1, width).setValues([padded]);
+        /** 入力列の書き戻し先 */
+        const target = sheet.getRange(row, 1, 1, width);
+        withoutValidation(target, () => target.setValues([padded]));
         sheet.getRange(row, idCol, 1, IMPORT_META_COLUMN_COUNT).setValues([[value, importedAt, true]]);
         return [row];
       })
