@@ -16,6 +16,7 @@ import {
   ref,
   type SheetColumn,
 } from "./layout";
+import { setupPanel } from "./panel";
 import { INITIAL_MONTHS, addMonths, writeBizDays, writeHolidays } from "./periods";
 import { ensureSheet, getSheet, ss, str, type Sheet } from "./sheet";
 
@@ -421,6 +422,7 @@ const removeDefaultSheet = (): void => {
 
 /** シートの並び順 */
 const ORDER = [
+  SHEET.PANEL,
   SHEET.SETTINGS,
   SHEET.MEMBER,
   SHEET.PJ,
@@ -450,9 +452,10 @@ export const setupAll = (): void => {
   setupEffort();
   setupPjSummary();
   setupMemberLoad();
+  setupPanel();
   removeDefaultSheet();
   arrangeSheets();
-  getSheet(SHEET.EFFORT).ifSome((sheet) => sheet.activate());
+  getSheet(SHEET.PANEL).ifSome((sheet) => sheet.activate());
 };
 
 /** 期間を追加したあと、期間の数に依存するシートを作り直す */

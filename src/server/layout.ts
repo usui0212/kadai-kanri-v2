@@ -8,6 +8,7 @@ import type { ColumnType, InputSheetName } from "../shared/types";
 
 /** シート名 */
 export const SHEET = {
+  PANEL: "メニュー",
   SETTINGS: "設定",
   MEMBER: "メンバマスタ",
   PJ: "PJマスタ",

@@ -68,6 +68,11 @@ npm run deploy     # build → clasp push --force
 | 期間を 6 か月分追加  | `addSixMonths`          | 設定シートに期間を追加                        |
 | 祝日を取り直す       | `refreshHolidays`       | 日本の祝日を Google カレンダーから取得        |
 
+同じ操作は「メニュー」シートのボタンからも実行できます。
+このシートは初期設定 (`setupAll` → `server/panel.ts` の `setupPanel`) で作られ、
+ボタンは画像 (`server/buttonImages.ts` の PNG) に `assignScript` で関数名を割り当てたものです。
+ボタンを増やすときは `panel.ts` の `SECTIONS` に追加し、呼び出す関数を `main.ts` から export してください。
+
 ## CSV インポート
 
 1. 取り込み先のシート・文字コード・CSV ファイルを選び「内容を確認」
