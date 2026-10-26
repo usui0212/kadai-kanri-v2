@@ -1,0 +1,461 @@
+/**
+ * 初期設定: シートの作成と、見出し・数式・書式・入力規則・条件付き書式・保護の設定。
+ * 何度実行してもデータは消さない (メンバ稼働状況シートだけは毎回作り直す)。
+ */
+import { fromNullable } from "../shared/maybe";
+import type { InputSheetName } from "../shared/types";
+import { assertCanReprotect, protectImportedRows, syncImportFlags } from "./importGuard";
+import {
+  COLOR,
+  NAMED,
+  PJ_SUMMARY_COLUMNS,
+  SHEET,
+  colLetter,
+  importFlagCol,
+  inputSheetColumns,
+  ref,
+  type SheetColumn,
+} from "./layout";
+import { INITIAL_MONTHS, addMonths, writeBizDays, writeHolidays } from "./periods";
+import { ensureSheet, getSheet, ss, str, type Sheet } from "./sheet";
+
+/** 条件付き書式のルール */
+type Rule = GoogleAppsScript.Spreadsheet.ConditionalFormatRule;
+/** セル範囲 */
+type Range = GoogleAppsScript.Spreadsheet.Range;
+
+// ---------------------------------------------------------------- 共通部品
+
+/** 自動計算列・取込列に掛ける保護の説明 */
+const PROTECT_AUTO = "自動計算列";
+/** 集計シート全体に掛ける保護の説明 */
+const PROTECT_SUMMARY = "集計シート (自動計算)";
+
+/**
+ * 列の種類に応じた見出しの背景色。
+ * @param column 列の定義
+ * @returns 背景色
+ */
+const headerColor = ({ kind }: SheetColumn) =>
+  kind === "input" ? COLOR.HEADER_INPUT : kind === "auto" ? COLOR.HEADER_AUTO : COLOR.HEADER_META;
+
+/**
+ * 列定義に従って見出し・表示形式・列幅・自動計算列の数式を設定する。
+ * @param sheet 対象のシート
+ * @param columns A 列から順の列の定義
+ */
+const applyColumns = (sheet: Sheet, columns: SheetColumn[]): void => {
+  /** 足りない列数 (取込ID・取込日時の列を後から足す場合など。足りなければ追加する) */
+  const missing = columns.length - sheet.getMaxColumns();
+  if (missing > 0) sheet.insertColumnsAfter(sheet.getMaxColumns(), missing);
+  /** 見出しを除いた行数 */
+  const bodyRows = sheet.getMaxRows() - 1;
+  columns.forEach((column, i) => {
+    /** 列番号 (1 始まり) */
+    const col = i + 1;
+    const { label, kind, width, format, note, formula, spill } = column;
+    /** 見出しセル */
+    const header = sheet.getRange(1, col);
+    fromNullable(formula).match({
+      some: (f) => header.setFormula(f),
+      none: () => (spill === true ? header : header.setValue(label)),
+    });
+    header
+      .setFontWeight("bold")
+      .setFontColor(COLOR.WHITE)
+      .setBackground(headerColor(column))
+      .setHorizontalAlignment("center")
+      .setNote(fromNullable(note).getOrElse(""));
+    /** 見出しを除いた列全体 */
+    const body = sheet.getRange(2, col, bodyRows, 1);
+    fromNullable(format).ifSome((f) => body.setNumberFormat(f));
+    body.setBackground(kind === "auto" ? COLOR.AUTO_CELL : null);
+    sheet.setColumnWidth(col, width);
+  });
+  sheet.setFrozenRows(1);
+  /** 余分な列数 (削除して見やすくする) */
+  const extra =sheet.getMaxColumns() - columns.length;
+  if (extra > 0) sheet.deleteColumns(columns.length + 1, extra);
+};
+
+/**
+ * 自動計算列・取込列を「警告のみ」で保護する (誤入力の抑止)。
+ * @param sheet 対象のシート
+ * @param columns A 列から順の列の定義
+ */
+const protectAutoColumns = (sheet: Sheet, columns: SheetColumn[]): void => {
+  sheet
+    .getProtections(SpreadsheetApp.ProtectionType.RANGE)
+    .filter((p) => p.getDescription() === PROTECT_AUTO)
+    .forEach((p) => p.remove());
+  columns.forEach(({ kind }, i) => {
+    if (kind === "input") return;
+    sheet.getRange(1, i + 1, sheet.getMaxRows(), 1).protect().setDescription(PROTECT_AUTO).setWarningOnly(true);
+  });
+};
+
+/**
+ * シート全体を「警告のみ」で保護する。
+ * @param sheet 対象のシート
+ */
+const protectWholeSheet = (sheet: Sheet): void => {
+  sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET).forEach((p) => p.remove());
+  sheet.protect().setDescription(PROTECT_SUMMARY).setWarningOnly(true);
+};
+
+/**
+ * 見出しを除いた 1 列分の範囲。
+ * @param sheet 対象のシート
+ * @param col 列番号 (1 始まり)
+ * @returns 2 行目から最終行までの範囲
+ */
+const columnBody = (sheet: Sheet, col: number): Range => sheet.getRange(2, col, sheet.getMaxRows() - 1, 1);
+
+/**
+ * 範囲の値から選ぶプルダウンの入力規則。
+ * @param range 選択肢の範囲
+ * @param helpText 規則に合わないときのヘルプ
+ * @returns 入力規則
+ */
+const dropdown = (range: Range, helpText: string) =>
+  SpreadsheetApp.newDataValidation().requireValueInRange(range, true).setAllowInvalid(false).setHelpText(helpText).build();
+
+/**
+ * A 列の値の重複を禁止する入力規則。
+ * @param label 主キーの名前 (ヘルプに表示)
+ * @returns 入力規則
+ */
+const uniqueKey = (label: string) =>
+  SpreadsheetApp.newDataValidation()
+    .requireFormulaSatisfied("=COUNTIF($A:$A,$A2)=1")
+    .setAllowInvalid(false)
+    .setHelpText(`${label}が重複しています`)
+    .build();
+
+/**
+ * 0 以上の数値だけを許す入力規則。
+ * @param helpText 規則に合わないときのヘルプ
+ * @returns 入力規則
+ */
+const nonNegative = (helpText: string) =>
+  SpreadsheetApp.newDataValidation().requireNumberGreaterThanOrEqualTo(0).setAllowInvalid(false).setHelpText(helpText).build();
+
+/**
+ * 数式で判定する条件付き書式のルール。
+ * @param range 適用範囲
+ * @param formula 条件の数式 (適用範囲の左上セルを基準に書く)
+ * @param background 条件を満たしたときの背景色
+ * @param fontColor 条件を満たしたときの文字色 (省略時は変えない)
+ * @returns 条件付き書式のルール
+ */
+const formulaRule = (range: Range, formula: string, background: string, fontColor?: string): Rule => {
+  /** 条件付き書式のビルダー */
+  const builder = SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied(formula).setBackground(background);
+  fromNullable(fontColor).ifSome((c) => builder.setFontColor(c));
+  return builder.setRanges([range]).build();
+};
+
+/**
+ * 名前付き範囲を設定する (同じ名前があれば付け直す)。
+ * @param name 名前
+ * @param range 範囲
+ */
+const setNamedRange = (name: string, range: Range): void => {
+  ss()
+    .getNamedRanges()
+    .filter((n) => n.getName() === name)
+    .forEach((n) => n.remove());
+  ss().setNamedRange(name, range);
+};
+
+/**
+ * シートを取得する (無ければ作る)。
+ * @param name シート名
+ * @returns シート
+ */
+const sheetOf = (name: string): Sheet => ensureSheet(name);
+
+// ---------------------------------------------------------------- 設定
+
+/** 「設定」シート: 見積単価・稼働時間・取込担当者・期間・祝日・会社休日の見出しと名前付き範囲を設定する */
+const setupSettings = (): void => {
+  const sheet = sheetOf(SHEET.SETTINGS);
+  /** 新しく作ったシートか (初期値と期間は新規のときだけ書き込む) */
+  const isNew = sheet.getLastRow() === 0;
+
+  sheet.getRange("A1:C1").setValues([["項目", "値", "説明"]]);
+  sheet.getRange("E1:H1").setValues([["期間", "開始日", "終了日", "営業日数"]]);
+  sheet.getRange("A2:A4").setValues([["見積単価"], ["1日あたり稼働時間"], ["取込担当者"]]);
+  sheet
+    .getRange("C2:C4")
+    .setValues([
+      ["見積工数 1 人日あたりの金額 (円)"],
+      ["費用 = 工数(人日) × この時間 × 時間単価"],
+      ["CSV 取込行を編集 (CSV を取り込み直し) できる人のメールアドレス (カンマ区切り)。オーナーと取り込みを実行した人は常に可"],
+    ]);
+  if (isNew) sheet.getRange("B2:B3").setValues([[55000], [8]]);
+  sheet.getRange("B2").setNumberFormat("#,##0");
+  sheet.getRange("B3").setNumberFormat("0.0");
+  setNamedRange(NAMED.UNIT_PRICE, sheet.getRange("B2"));
+  setNamedRange(NAMED.HOURS_PER_DAY, sheet.getRange("B3"));
+  sheet.getRange("B4").setNumberFormat("@");
+  setNamedRange(NAMED.IMPORT_EDITORS, sheet.getRange("B4"));
+
+  sheet.getRange("E2:E").setNumberFormat("@");
+  sheet.getRange("F2:G").setNumberFormat("yyyy/mm/dd");
+  sheet.getRange("H2:H").setNumberFormat("0");
+  setNamedRange(NAMED.PERIODS, sheet.getRange("E2:E"));
+
+  sheet.getRange("J1:K1").setValues([["祝日", "祝日名"]]);
+  sheet.getRange("J2:J").setNumberFormat("yyyy/mm/dd");
+  setNamedRange(NAMED.HOLIDAYS, sheet.getRange("J2:J"));
+
+  sheet.getRange("M1:N1").setValues([["会社休日", "メモ"]]);
+  sheet.getRange("M2:M").setNumberFormat("yyyy/mm/dd");
+  setNamedRange(NAMED.COMPANY_HOLIDAYS, sheet.getRange("M2:M"));
+  sheet.getRange("M1").setNote("祝日以外の休み (年末年始・創立記念日など) を入力すると営業日数から除かれます");
+
+  ["A1:C1", "E1:H1", "J1:K1", "M1:N1"].forEach((a1) =>
+    sheet
+      .getRange(a1)
+      .setFontWeight("bold")
+      .setFontColor(COLOR.WHITE)
+      .setBackground(COLOR.HEADER_INPUT)
+      .setHorizontalAlignment("center"),
+  );
+  sheet.getRange("H1").setBackground(COLOR.HEADER_AUTO);
+  sheet.getRange("A2:A4").setFontWeight("bold");
+  [140, 90, 300, 24, 130, 95, 95, 80, 24, 95, 160, 24, 95, 160].forEach((width, i) => sheet.setColumnWidth(i + 1, width));
+  sheet.setFrozenRows(1);
+
+  if (isNew) addMonths(sheet, INITIAL_MONTHS);
+  else writeHolidays(sheet);
+  writeBizDays(sheet);
+};
+
+// ---------------------------------------------------------------- 入力シート
+
+/**
+ * 「CSV取込」にチェックの付いた行 (CSV 取り込み行) を灰色にする条件付き書式。
+ * @param sheet 入力シート
+ * @param name 入力シートの名前
+ * @returns 条件付き書式のルール
+ */
+const importedRule = (sheet: Sheet, name: InputSheetName): Rule => {
+  /** CSV取込 (フラグ) の列記号 */
+  const col = colLetter(importFlagCol(name));
+  /** 最終列の列記号 */
+  const lastCol = colLetter(sheet.getMaxColumns());
+  return formulaRule(sheet.getRange(`A2:${lastCol}`), `=$${col}2=TRUE`, COLOR.IMPORTED_CELL, COLOR.IMPORTED_FONT);
+};
+
+/**
+ * 入力シートの共通設定 (列・保護・条件付き書式) を行う。
+ * @param name 入力シートの名前
+ * @param configure シート固有の設定 (入力規則など) を行い、条件付き書式のルールを返す関数
+ */
+const setupInputSheet = (name: InputSheetName, configure: (sheet: Sheet) => Rule[]): void => {
+  const sheet = sheetOf(name);
+  assertCanReprotect(name);
+  /** 入力シートの全列 */
+  const columns = inputSheetColumns(name);
+  applyColumns(sheet, columns);
+  // 「CSV取込」列はチェックボックスにし、取込ID のある行 (列を追加する前に取り込んだ行を含む) にチェックを付ける
+  columnBody(sheet, importFlagCol(name)).setDataValidation(SpreadsheetApp.newDataValidation().requireCheckbox().build());
+  syncImportFlags(name);
+  protectAutoColumns(sheet, columns);
+  // エラー (赤) → 警告 (黄) → 取り込み行 (灰) の順に優先する
+  sheet.setConditionalFormatRules([...configure(sheet), importedRule(sheet, name)]);
+  protectImportedRows(name);
+};
+
+/**
+ * メンバIDの範囲 (プルダウンの選択肢)。
+ * @returns メンバマスタ!A2:A
+ */
+const memberIds = () => sheetOf(SHEET.MEMBER).getRange("A2:A");
+/**
+ * PJコードの範囲 (プルダウンの選択肢)。
+ * @returns PJマスタ!A2:A
+ */
+const pjCodes = () => sheetOf(SHEET.PJ).getRange("A2:A");
+/**
+ * 期間の範囲 (プルダウンの選択肢)。
+ * @returns 設定!E2:E
+ */
+const periodLabels = () => sheetOf(SHEET.SETTINGS).getRange("E2:E");
+
+/** 「メンバマスタ」シート: メンバIDの重複禁止・属性のプルダウン・時間単価のチェック */
+const setupMember = () =>
+  setupInputSheet(SHEET.MEMBER, (sheet) => {
+    columnBody(sheet, 1).setDataValidation(uniqueKey("メンバID"));
+    columnBody(sheet, 5).setDataValidation(
+      SpreadsheetApp.newDataValidation().requireValueInList(["社員", "BP"], true).setAllowInvalid(false).build(),
+    );
+    columnBody(sheet, 6).setDataValidation(nonNegative("0 以上の数値を入力してください"));
+    return [
+      formulaRule(sheet.getRange("A2:F"), '=AND($A2<>"",COUNTIF($A:$A,$A2)>1)', COLOR.ERROR),
+      formulaRule(sheet.getRange("F2:F"), '=AND($A2<>"",$F2="")', COLOR.WARN),
+    ];
+  });
+
+/** 「PJマスタ」シート: PJコードの重複禁止・見積費用のチェック */
+const setupPj = () =>
+  setupInputSheet(SHEET.PJ, (sheet) => {
+    columnBody(sheet, 1).setDataValidation(uniqueKey("PJコード"));
+    columnBody(sheet, 3).setDataValidation(nonNegative("0 以上の数値を入力してください"));
+    return [formulaRule(sheet.getRange("A2:C"), '=AND($A2<>"",COUNTIF($A:$A,$A2)>1)', COLOR.ERROR)];
+  });
+
+/** 「PJメンバ割当」シート: PJコード・メンバIDのプルダウン、重複を赤 */
+const setupAssign = () =>
+  setupInputSheet(SHEET.ASSIGN, (sheet) => {
+    columnBody(sheet, 1).setDataValidation(dropdown(pjCodes(), "PJマスタにある PJコードを選んでください"));
+    columnBody(sheet, 2).setDataValidation(dropdown(memberIds(), "メンバマスタにあるメンバIDを選んでください"));
+    return [formulaRule(sheet.getRange("A2:E"), '=$E2="重複"', COLOR.ERROR)];
+  });
+
+/** 「メンバ工数入力」シート: メンバID・PJコード・期間のプルダウン、工数のチェック、重複を赤・未割当を黄 */
+const setupEffort = () =>
+  setupInputSheet(SHEET.EFFORT, (sheet) => {
+    columnBody(sheet, 1).setDataValidation(dropdown(memberIds(), "メンバマスタにあるメンバIDを選んでください"));
+    columnBody(sheet, 2).setDataValidation(dropdown(pjCodes(), "PJマスタにある PJコードを選んでください"));
+    columnBody(sheet, 3).setDataValidation(dropdown(periodLabels(), "設定シートの期間から選んでください"));
+    /** 工数 (予定・実績) の入力規則 */
+    const days = nonNegative("0 以上の数値 (人日) を入力してください");
+    columnBody(sheet, 4).setDataValidation(days);
+    columnBody(sheet, 5).setDataValidation(days);
+    sheet.setFrozenColumns(3);
+    /** 条件付き書式の適用範囲 */
+    const body = sheet.getRange("A2:J");
+    return [formulaRule(body, '=$J2="重複"', COLOR.ERROR), formulaRule(body, '=$J2="未割当"', COLOR.WARN)];
+  });
+
+// ---------------------------------------------------------------- PJ集計
+
+/** 「PJ集計」シート: 集計列の数式と、消化率に応じた条件付き書式を設定する */
+const setupPjSummary = (): void => {
+  const sheet = sheetOf(SHEET.PJ_SUMMARY);
+  applyColumns(sheet, PJ_SUMMARY_COLUMNS);
+  protectWholeSheet(sheet);
+  /** 条件付き書式の適用範囲 */
+  const body = sheet.getRange("A2:L");
+  sheet.setConditionalFormatRules([
+    formulaRule(body, '=AND($J2<>"",$J2>1)', COLOR.ERROR),
+    formulaRule(body, '=AND($K2<>"",$K2>1)', COLOR.ERROR),
+    formulaRule(body, '=AND($K2<>"",$K2>=0.8)', COLOR.WARN),
+  ]);
+  sheet.getRange(1, 1).setNote("見積費用に対して、予定/実績費用が 80% 以上で黄色、100% 超で赤になります。");
+};
+
+// ---------------------------------------------------------------- メンバ稼働状況
+
+/** 「メンバ稼働状況」シート: メンバ × 期間の予定工数の表を数式で作る (毎回作り直す) */
+const setupMemberLoad = (): void => {
+  const sheet = sheetOf(SHEET.MEMBER_LOAD);
+  sheet.clear();
+  /** 期間の数 */
+  const periodCount = periodLabels()
+    .getValues()
+    .filter(([v]) => str(v) !== "").length;
+  /** 必要な列数 (期間の数だけ列を確保する。配列数式は足りない列へは展開されないため) */
+  const needCols = periodCount + 2;
+  if (sheet.getMaxColumns() < needCols) sheet.insertColumnsAfter(sheet.getMaxColumns(), needCols - sheet.getMaxColumns());
+
+  /**
+   * メンバマスタの範囲の参照。
+   * @param a1 A1 形式の範囲
+   * @returns 'メンバマスタ'!a1
+   */
+  const member = (a1: string) => ref(SHEET.MEMBER, a1);
+  /** 設定シートの期間の範囲の参照 */
+  const periods = ref(SHEET.SETTINGS, "E2:E");
+  sheet.getRange("A1:B2").setValues([
+    ["メンバID", "名前"],
+    ["予定工数(人日)", "営業日数 →"],
+  ]);
+  sheet.getRange("C1").setFormula(`=TRANSPOSE(FILTER(${periods},${periods}<>""))`);
+  sheet.getRange("C2").setFormula(`=TRANSPOSE(FILTER(${ref(SHEET.SETTINGS, "H2:H")},${periods}<>""))`);
+  sheet.getRange("A3").setFormula(`=IFERROR(FILTER({${member("A2:A")},${member("B2:B")}},${member("A2:A")}<>""),"")`);
+  sheet
+    .getRange("C3")
+    .setFormula(
+      `=IFERROR(LET(m,FILTER(${member("A2:A")},${member("A2:A")}<>""),p,FILTER(${periods},${periods}<>""),` +
+        `MAKEARRAY(ROWS(m),ROWS(p),LAMBDA(r,c,SUMIFS(${ref(SHEET.EFFORT, "D2:D")},${ref(SHEET.EFFORT, "A2:A")},INDEX(m,r),${ref(SHEET.EFFORT, "C2:C")},INDEX(p,c))))),"")`,
+    );
+  SpreadsheetApp.flush();
+
+  /** 数式の展開後の最終列 */
+  const lastCol = Math.max(sheet.getLastColumn(), 3);
+  sheet
+    .getRange(1, 1, 2, lastCol)
+    .setFontWeight("bold")
+    .setBackground(COLOR.HEADER_AUTO)
+    .setFontColor(COLOR.WHITE)
+    .setHorizontalAlignment("center");
+  /** メンバ × 期間の予定工数の範囲 (C3 から右下) */
+  const grid = sheet.getRange(3, 3, sheet.getMaxRows() - 2, sheet.getMaxColumns() - 2);
+  grid.setNumberFormat('0.0;-0.0;"-"').setHorizontalAlignment("right");
+  sheet.setColumnWidth(1, 110).setColumnWidth(2, 130);
+  sheet.setColumnWidths(3, lastCol - 2, 105);
+  sheet.setFrozenRows(2);
+  sheet.setFrozenColumns(2);
+  sheet.setConditionalFormatRules([
+    formulaRule(grid, '=AND(ISNUMBER(C3),C$2<>"",C3>C$2)', COLOR.ERROR),
+    formulaRule(grid, '=AND(ISNUMBER(C3),C$2<>"",C3>0,C3=C$2)', COLOR.WARN),
+  ]);
+  protectWholeSheet(sheet);
+  sheet.getRange("A1").setNote("期間ごとの予定工数の合計です。営業日数を超えると赤、ちょうど同じなら黄色になります。");
+};
+
+// ---------------------------------------------------------------- 全体
+
+/** 空の既定シート (シート1) を消す */
+const removeDefaultSheet = (): void => {
+  ["シート1", "Sheet1"].forEach((name) =>
+    getSheet(name)
+      .filter((sheet) => sheet.getLastRow() === 0 && ss().getNumSheets() > 1)
+      .ifSome((sheet) => ss().deleteSheet(sheet)),
+  );
+};
+
+/** シートの並び順 */
+const ORDER = [
+  SHEET.SETTINGS,
+  SHEET.MEMBER,
+  SHEET.PJ,
+  SHEET.ASSIGN,
+  SHEET.EFFORT,
+  SHEET.PJ_SUMMARY,
+  SHEET.MEMBER_LOAD,
+  SHEET.SCHEDULE,
+];
+
+/** シートの並び順を ORDER にそろえる */
+const arrangeSheets = (): void => {
+  ORDER.forEach((name, i) =>
+    getSheet(name).ifSome((sheet) => {
+      sheet.activate();
+      ss().moveActiveSheet(i + 1);
+    }),
+  );
+};
+
+/** 初期設定: すべてのシートを作成・設定し、並び順をそろえる (データは消さない) */
+export const setupAll = (): void => {
+  setupSettings();
+  setupMember();
+  setupPj();
+  setupAssign();
+  setupEffort();
+  setupPjSummary();
+  setupMemberLoad();
+  removeDefaultSheet();
+  arrangeSheets();
+  getSheet(SHEET.EFFORT).ifSome((sheet) => sheet.activate());
+};
+
+/** 期間を追加したあと、期間の数に依存するシートを作り直す */
+export const afterPeriodsChanged = (): void => {
+  setupMemberLoad();
+};

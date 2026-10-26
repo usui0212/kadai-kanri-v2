@@ -1,0 +1,94 @@
+/**
+ * Apps Script エントリポイント。
+ * ここで export した関数ごとに、ビルド時 (vite.server.config.ts) に同名のグローバル関数が
+ * dist/Code.js へ自動生成され、メニュー・トリガー・google.script.run から呼べるようになる。
+ */
+import type { ServerApi } from "../shared/api";
+import { getInputSheet } from "../shared/sheets";
+import type { InputSheetName } from "../shared/types";
+import { importCsv, previewImport } from "./csvImport";
+import { openApp } from "./dialogs";
+import { guardImportedRows } from "./importGuard";
+import { SHEET } from "./layout";
+import { addMonths, writeHolidays } from "./periods";
+import { buildScheduleSheet } from "./schedule";
+import { afterPeriodsChanged, setupAll } from "./setup";
+import { getSheetOrThrow, ss } from "./sheet";
+
+// ---------- メニュー ----------
+/** スプレッドシートを開いたとき (シンプルトリガー): 「課題管理表V2」メニューを追加する */
+export const onOpen = () => {
+  SpreadsheetApp.getUi()
+    .createMenu("課題管理表V2")
+    .addItem("CSVインポート", "showDialogForImport")
+    .addItem("スケジュール表を更新", "generateScheduleSheet")
+    .addSeparator()
+    .addItem("初期設定 (シート作成・書式の掛け直し)", "setupV2")
+    .addItem("期間を 6 か月分追加", "addSixMonths")
+    .addItem("祝日を取り直す", "refreshHolidays")
+    .addToUi();
+};
+
+// ---------- シンプルトリガー ----------
+/**
+ * セルを編集したとき (シンプルトリガー): CSV で取り込んだ行が手で変更されたら元に戻す。
+ * @param e 編集イベント
+ */
+export const onEdit = (e: GoogleAppsScript.Events.SheetsOnEdit) => {
+  guardImportedRows(e);
+};
+
+// ---------- メニューから呼ぶ処理 ----------
+/** メニュー「CSVインポート」: CSV インポート画面をダイアログで開く */
+export const showDialogForImport = () => {
+  openApp({ view: "import" }, "CSVインポート", 720, 640);
+};
+
+/** メニュー「初期設定」: シートの作成と書式の掛け直し (データは消さない) */
+export const setupV2 = () => {
+  setupAll();
+  ss().toast("初期設定が終わりました。", "課題管理表V2", 5);
+};
+
+/** メニュー「期間を 6 か月分追加」: 設定シートに期間を追加し、期間に依存するシートを作り直す */
+export const addSixMonths = () => {
+  addMonths(getSheetOrThrow(SHEET.SETTINGS), 6);
+  afterPeriodsChanged();
+  ss().toast("期間を 6 か月分追加しました。", "課題管理表V2", 5);
+};
+
+/** メニュー「祝日を取り直す」: Google カレンダーから祝日を読み直す */
+export const refreshHolidays = () => {
+  writeHolidays(getSheetOrThrow(SHEET.SETTINGS));
+  ss().toast("祝日を取り直しました。", "課題管理表V2", 5);
+};
+
+/** メニュー「スケジュール表を更新」: スケジュール表シートを作り直す */
+export const generateScheduleSheet = () => {
+  buildScheduleSheet();
+};
+
+// ---------- google.script.run から呼ばれる API ----------
+/**
+ * CSV を取り込んだ場合の結果を確認する (シートは変更しない)。
+ * @param csvText CSV ファイルの内容
+ * @param target 取り込み先のシート
+ * @returns 確認結果
+ */
+export const previewCsvImport = (csvText: string, target: InputSheetName) => {
+  return previewImport(csvText, getInputSheet(target).name);
+};
+
+/**
+ * CSV を取り込む。
+ * @param csvText CSV ファイルの内容
+ * @param target 取り込み先のシート
+ * @returns 処理結果のメッセージ
+ */
+export const processCsvImport = (csvText: string, target: InputSheetName) => {
+  return importCsv(csvText, getInputSheet(target).name);
+};
+
+/** クライアントが呼ぶ API がすべて実装されていることをコンパイル時に検査するためのダミー */
+const _api: ServerApi = { previewCsvImport, processCsvImport };
+void _api;

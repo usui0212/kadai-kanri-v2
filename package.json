@@ -1,0 +1,38 @@
+{
+  "name": "kadai-kanri-v2",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "課題管理表V2 (Google Apps Script + React + TypeScript + Vite)",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc -b",
+    "build:client": "vite build",
+    "build:server": "vite build --config vite.server.config.ts",
+    "build": "npm run typecheck && npm run build:client && npm run build:server",
+    "setup": "node scripts/setup-clasp.mjs",
+    "login": "clasp login",
+    "push": "clasp push --force",
+    "deploy": "npm run build && npm run push",
+    "open": "clasp open-script",
+    "test": "node scripts/run-tests.mjs"
+  },
+  "dependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@google/clasp": "^3.1.0",
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/google-apps-script": "^2.0.0",
+    "@types/node": "^22.20.5",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "esbuild": "^0.28.2",
+    "tailwindcss": "^4.3.3",
+    "typescript": "~5.9.3",
+    "vite": "^7.1.0",
+    "vite-plugin-singlefile": "^2.3.0"
+  }
+}

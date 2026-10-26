@@ -1,0 +1,13 @@
+import type { ImportPreview, InputSheetName } from "./types";
+
+/**
+ * google.script.run から呼び出せるサーバー関数の型定義。
+ * サーバー側 (src/server/main.ts) はこの型を満たすことをコンパイル時に検査し、
+ * クライアント側 (src/client/lib/gas.ts) はこの型で呼び出しを型付けする。
+ */
+export type ServerApi = {
+  /** CSV を取り込んだ場合の結果を確認する (シートは変更しない) */
+  previewCsvImport: (csvText: string, target: InputSheetName) => ImportPreview;
+  /** CSV を取り込む */
+  processCsvImport: (csvText: string, target: InputSheetName) => string;
+};

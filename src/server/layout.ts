@@ -1,0 +1,301 @@
+/**
+ * シートの列構成 (見出し・表示形式・列幅・自動計算列の数式)。
+ * 入力列は shared/sheets.ts の INPUT_SHEETS、その後ろに自動計算列、最後に取込ID / 取込日時を置く。
+ * 自動計算列は「見出しセルに置いた配列数式」(={"見出し";ARRAYFORMULA(...)}) で全行を計算する。
+ */
+import { IMPORT_META_LABELS, INPUT_SHEETS } from "../shared/sheets";
+import type { ColumnType, InputSheetName } from "../shared/types";
+
+/** シート名 */
+export const SHEET = {
+  SETTINGS: "設定",
+  MEMBER: "メンバマスタ",
+  PJ: "PJマスタ",
+  ASSIGN: "PJメンバ割当",
+  EFFORT: "メンバ工数入力",
+  PJ_SUMMARY: "PJ集計",
+  MEMBER_LOAD: "メンバ稼働状況",
+  SCHEDULE: "スケジュール表",
+  SNAPSHOT: "_取込データ",
+} as const satisfies Record<string, string>;
+
+/** 名前付き範囲の名前 (数式から参照する) */
+export const NAMED = {
+  /** 見積単価 (設定!B2) */
+  UNIT_PRICE: "EstimateUnitPrice",
+  /** 1 日あたり稼働時間 (設定!B3) */
+  HOURS_PER_DAY: "HoursPerDay",
+  /** 取込担当者のメールアドレス (設定!B4)。CSV 取込行を編集 (取り込み直し) できる人 */
+  IMPORT_EDITORS: "ImportEditors",
+  /** 期間 (設定!E2:E) */
+  PERIODS: "Periods",
+  /** 祝日 (設定!J2:J) */
+  HOLIDAYS: "Holidays",
+  /** 会社休日 (設定!M2:M) */
+  COMPANY_HOLIDAYS: "CompanyHolidays",
+} as const;
+
+/** 背景色・文字色 */
+export const COLOR = {
+  /** 入力列の見出し */
+  HEADER_INPUT: "#1f4e79",
+  /** 自動計算列の見出し */
+  HEADER_AUTO: "#7f7f7f",
+  /** 取込ID・取込日時の列の見出し */
+  HEADER_META: "#a6a6a6",
+  /** 自動計算列のセル */
+  AUTO_CELL: "#f3f3f3",
+  /** CSV で取り込んだ行のセル */
+  IMPORTED_CELL: "#e8eaed",
+  /** CSV で取り込んだ行の文字 */
+  IMPORTED_FONT: "#5f6368",
+  /** エラー (重複・超過など) */
+  ERROR: "#f4cccc",
+  /** 警告 (未割当・上限ちょうどなど) */
+  WARN: "#fff2cc",
+  /** 白 */
+  WHITE: "#ffffff",
+} as const;
+
+/** 入力列の値の型ごとの表示形式 */
+export const NUMBER_FORMATS: Record<ColumnType, string> = {
+  text: "@",
+  amount: "#,##0",
+  days: "#,##0.0#",
+};
+
+/** 列の種類 (input: 入力列 / auto: 自動計算列 / meta: 取込ID・取込日時) */
+export type ColumnKind = "input" | "auto" | "meta";
+
+/** シートの列の定義 (見出し・書式・数式) */
+export type SheetColumn = {
+  /** 見出し */
+  label: string;
+  /** 列の種類 */
+  kind: ColumnKind;
+  /** 列幅 (ピクセル) */
+  width: number;
+  /** 2 行目以降の表示形式 */
+  format?: string;
+  /** 見出しセルに付けるメモ */
+  note?: string;
+  /** 見出しセルに置く数式 (自動計算列) */
+  formula?: string;
+  /** 左の列の配列数式が見出しごと書き込む列 (見出しを書かない) */
+  spill?: boolean;
+};
+
+/**
+ * シート名をクォートした参照文字列。
+ * @param sheetName シート名
+ * @param a1 A1 形式の範囲
+ * @returns 'シート名'!A1 形式の参照
+ */
+export const ref = (sheetName: string, a1: string) => `'${sheetName}'!${a1}`;
+
+/** 自動計算列の見出しに付けるメモ */
+const AUTO_NOTE = "自動計算の列です。入力しないでください。";
+
+/**
+ * 自動計算列の定義を作る。
+ * @param label 見出し
+ * @param width 列幅 (ピクセル)
+ * @param formula 見出しセルに置く配列数式
+ * @param format 2 行目以降の表示形式
+ * @returns 列の定義
+ */
+const auto =(label: string, width: number, formula: string, format?: string): SheetColumn => ({
+  label,
+  kind: "auto",
+  width,
+  formula,
+  format,
+  note: AUTO_NOTE,
+});
+
+/**
+ * マスタから値を引く自動計算列を作る: {"見出し";ARRAYFORMULA(IF(列="","",VLOOKUP(...)))}。
+ * マスタに無ければ「(未登録)」と表示する。
+ * @param label 見出し
+ * @param keyCol 検索キーの列記号 (A など)
+ * @param sheetName マスタのシート名
+ * @param resultIndex 取り出す列の位置 (マスタの A 列が 1)
+ * @param width 列幅 (ピクセル)
+ * @returns 列の定義
+ */
+const lookup = (label: string, keyCol: string, sheetName: string, resultIndex: number, width: number) =>
+  auto(
+    label,
+    width,
+    `={"${label}";ARRAYFORMULA(IF(${keyCol}2:${keyCol}="","",IFERROR(VLOOKUP(${keyCol}2:${keyCol},${ref(sheetName, "A:F")},${resultIndex},FALSE),"(未登録)")))}`,
+  );
+
+/** メンバ工数入力の A 列 (メンバID) からメンバマスタの時間単価を引く式 (未登録なら 0) */
+const unitPrice = `IFERROR(VLOOKUP(A2:A,${ref(SHEET.MEMBER, "A:F")},6,FALSE),0)`;
+
+/** 入力シートごとの自動計算列 (入力列の後ろに置く) */
+const AUTO_COLUMNS: Record<InputSheetName, SheetColumn[]> = {
+  メンバマスタ: [],
+  PJマスタ: [
+    auto(
+      "見積工数",
+      90,
+      `={"見積工数";ARRAYFORMULA(IF((A2:A="")+(N(${NAMED.UNIT_PRICE})<=0),"",IF(NOT(ISNUMBER(C2:C)),"",IF(C2:C<=0,"",ROUNDUP(C2:C/${NAMED.UNIT_PRICE},0)))))}`,
+      "0",
+    ),
+  ],
+  PJメンバ割当: [
+    lookup("PJ名", "A", SHEET.PJ, 2, 200),
+    lookup("名前", "B", SHEET.MEMBER, 2, 140),
+    auto(
+      "チェック",
+      80,
+      '={"チェック";ARRAYFORMULA(IF((A2:A="")*(B2:B=""),"",IF(COUNTIFS(A2:A,A2:A,B2:B,B2:B)>1,"重複","OK")))}',
+    ),
+  ],
+  メンバ工数入力: [
+    lookup("名前", "A", SHEET.MEMBER, 2, 120),
+    lookup("PJ名", "B", SHEET.PJ, 2, 180),
+    auto(
+      "予定費用",
+      100,
+      `={"予定費用";ARRAYFORMULA(IF((A2:A="")+(D2:D=""),"",D2:D*${NAMED.HOURS_PER_DAY}*${unitPrice}))}`,
+      "#,##0",
+    ),
+    auto(
+      "実績費用",
+      100,
+      `={"実績費用";ARRAYFORMULA(IF((A2:A="")+(E2:E=""),"",E2:E*${NAMED.HOURS_PER_DAY}*${unitPrice}))}`,
+      "#,##0",
+    ),
+    auto(
+      "チェック",
+      80,
+      '={"チェック";ARRAYFORMULA(IF((A2:A="")*(B2:B="")*(C2:C=""),"",' +
+        'IF(COUNTIFS(A2:A,A2:A,B2:B,B2:B,C2:C,C2:C)>1,"重複",' +
+        `IF(COUNTIFS(${ref(SHEET.ASSIGN, "A:A")},B2:B,${ref(SHEET.ASSIGN, "B:B")},A2:A)=0,"未割当","OK"))))}`,
+    ),
+  ],
+};
+
+/** 取込ID・取込日時・CSV取込 の列の見出し */
+const [ID_LABEL, AT_LABEL, FLAG_LABEL] = IMPORT_META_LABELS;
+
+/** 取込ID・取込日時・CSV取込 (フラグ) の列 (入力シートの最後に置く) */
+const META_COLUMNS: SheetColumn[] = [
+  { label: ID_LABEL, kind: "meta", width: 150, format: "@", note: "CSV で取り込んだ行に付く ID です。" },
+  { label: AT_LABEL, kind: "meta", width: 130, format: "yyyy/mm/dd hh:mm", note: "CSV で取り込んだ日時" },
+  {
+    label: FLAG_LABEL,
+    kind: "meta",
+    width: 70,
+    note: "CSV で取り込んだ行にはチェックが付きます。チェックの付いた行は手で変更できません (変更しても元に戻ります)。変更するときは CSV を取り込み直してください。",
+  },
+];
+
+/**
+ * 入力シートの全列 (入力列 → 自動計算列 → 取込ID・取込日時・CSV取込)。
+ * @param name 入力シートの名前
+ * @returns A 列から順の列の定義
+ */
+export const inputSheetColumns = (name: InputSheetName): SheetColumn[] => [
+  ...INPUT_SHEETS[name].inputs.map(
+    ({ label, type, width, note }): SheetColumn => ({ label, kind: "input", width, format: NUMBER_FORMATS[type], note }),
+  ),
+  ...AUTO_COLUMNS[name],
+  ...META_COLUMNS,
+];
+
+/** 取込ID・取込日時・CSV取込 の列数 */
+export const IMPORT_META_COLUMN_COUNT = IMPORT_META_LABELS.length;
+
+/**
+ * 取込ID の列番号 (1 始まり)。取込日時・CSV取込 はその右に続く。
+ * @param name 入力シートの名前
+ * @returns 列番号
+ */
+export const importIdCol = (name: InputSheetName): number =>
+  INPUT_SHEETS[name].inputs.length + AUTO_COLUMNS[name].length + 1;
+
+/**
+ * CSV取込 (フラグ) の列番号 (1 始まり)。入力シートの最後の列。
+ * @param name 入力シートの名前
+ * @returns 列番号
+ */
+export const importFlagCol = (name: InputSheetName): number => importIdCol(name) + IMPORT_META_COLUMN_COUNT - 1;
+
+/**
+ * 列番号 (1 始まり) → A1 の列記号。
+ * @param col 列番号 (1 始まり)
+ * @returns 列記号 (1 → A、27 → AA)
+ */
+export const colLetter = (col: number): string => {
+  /** 上の桁の値 (0 なら 1 桁) */
+  const rest = Math.floor((col - 1) / 26);
+  /** 一の位の文字 */
+  const letter = String.fromCharCode(65 + ((col - 1) % 26));
+  return rest > 0 ? colLetter(rest) + letter : letter;
+};
+
+// ---------------------------------------------------------------- PJ集計
+
+/**
+ * メンバ工数入力の列を PJ ごとに合計する自動計算列を作る。
+ * SUMIFS は ARRAYFORMULA で配列の条件を展開しない (0 になる) ため、MAP で 1 行ずつ集計する。
+ * @param label 見出し
+ * @param sumCol 合計するメンバ工数入力の列記号
+ * @param format 表示形式
+ * @param width 列幅 (ピクセル)
+ * @returns 列の定義
+ */
+const sumByPj = (label: string, sumCol: string, format: string, width: number) =>
+  auto(
+    label,
+    width,
+    `={"${label}";MAP(A2:A,LAMBDA(k,IF(k="","",SUMIFS(${ref(SHEET.EFFORT, `${sumCol}2:${sumCol}`)},${ref(SHEET.EFFORT, "B2:B")},k))))}`,
+    format,
+  );
+
+/**
+ * 見積費用 (C 列) に対する割合 (消化率) の自動計算列を作る。見積費用が無い・0 以下なら空欄。
+ * @param label 見出し
+ * @param numerCol 分子にする列記号 (予定費用・実績費用)
+ * @returns 列の定義
+ */
+const ratio = (label: string, numerCol: string) =>
+  auto(
+    label,
+    85,
+    `={"${label}";ARRAYFORMULA(IF(A2:A="","",IF(NOT(ISNUMBER(C2:C)),"",IF(C2:C<=0,"",${numerCol}2:${numerCol}/C2:C))))}`,
+    "0.0%",
+  );
+
+/** PJ集計シートの列 (A〜D 列は PJマスタを FILTER で写し、その右に集計列を置く) */
+export const PJ_SUMMARY_COLUMNS: SheetColumn[] = [
+  auto(
+    "PJコード",
+    100,
+    `={"PJコード","PJ名","見積費用","見積工数";IFERROR(FILTER(${ref(SHEET.PJ, "A2:D")},${ref(SHEET.PJ, "A2:A")}<>""),{"","","",""})}`,
+  ),
+  { label: "PJ名", kind: "auto", width: 200, spill: true },
+  { label: "見積費用", kind: "auto", width: 110, format: "#,##0", spill: true },
+  { label: "見積工数", kind: "auto", width: 80, format: "0", spill: true },
+  auto(
+    "割当人数",
+    70,
+    `={"割当人数";MAP(A2:A,LAMBDA(k,IF(k="","",COUNTIFS(${ref(SHEET.ASSIGN, "A2:A")},k))))}`,
+    "0",
+  ),
+  sumByPj("予定工数", "D", "#,##0.0#", 80),
+  sumByPj("実績工数", "E", "#,##0.0#", 80),
+  sumByPj("予定費用", "H", "#,##0", 110),
+  sumByPj("実績費用", "I", "#,##0", 110),
+  ratio("予定消化率", "H"),
+  ratio("実績消化率", "I"),
+  auto(
+    "残予算",
+    110,
+    '={"残予算";ARRAYFORMULA(IF(A2:A="","",IF(NOT(ISNUMBER(C2:C)),"",C2:C-I2:I)))}',
+    "#,##0;[Red]-#,##0",
+  ),
+];

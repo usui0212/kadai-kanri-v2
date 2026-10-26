@@ -1,0 +1,93 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseCsv } from "../src/shared/csv";
+import { planImport, resolvePeriod } from "../src/shared/importPlan";
+import { INPUT_SHEETS } from "../src/shared/sheets";
+import type { PeriodDef } from "../src/shared/types";
+
+const periods: PeriodDef[] = [
+  { label: "2026年10月前半", start: "2026-10-01", end: "2026-10-15" },
+  { label: "2026年10月後半", start: "2026-10-16", end: "2026-10-31" },
+];
+const refs = { members: new Set(["12345", "54321"]), pjs: new Set(["TEST", "TEST2"]), periods };
+
+test("parseCsv: BOM・引用符・改行・空行", () => {
+  const rows = parseCsv('﻿a,b,c\r\n"x,1","y ""q""","line1\nline2"\r\n\r\n,,\n1,2,3');
+  assert.deepEqual(rows, [
+    ["a", "b", "c"],
+    ["x,1", 'y "q"', "line1\nline2"],
+    ["1", "2", "3"],
+  ]);
+});
+
+test("resolvePeriod: ラベル・日付どちらでも", () => {
+  assert.equal(resolvePeriod(periods, "2026年10月後半").getOrElse(""), "2026年10月後半");
+  assert.equal(resolvePeriod(periods, "2026/10/15").getOrElse(""), "2026年10月前半");
+  assert.equal(resolvePeriod(periods, "2026-10-16").getOrElse(""), "2026年10月後半");
+  assert.equal(resolvePeriod(periods, "２０２６年１０月３１日").getOrElse(""), "2026年10月後半");
+  assert.equal(resolvePeriod(periods, "2026/11/01").isNone, true);
+});
+
+test("planImport: 見出し名で列を対応づけ、型を変換する", () => {
+  const csv = parseCsv("期間,PJコード,メンバID,予定工数,備考\n2026/10/01,TEST,12345,\"1,5\",x\n2026年10月後半,TEST,12345,２,");
+  const plan = planImport(INPUT_SHEETS.メンバ工数入力, csv, [], refs);
+  assert.deepEqual(plan.errors, []);
+  assert.deepEqual(plan.rows, [
+    ["12345", "TEST", "2026年10月前半", 15, ""],
+    ["12345", "TEST", "2026年10月後半", 2, ""],
+  ]);
+  assert.ok(plan.warnings.some((w) => w.includes("実績工数")));
+  assert.ok(plan.warnings.some((w) => w.includes("備考")));
+});
+
+test("planImport: エラー (必須・数値・期間・選択肢・重複・見出し不足)", () => {
+  const effort = planImport(
+    INPUT_SHEETS.メンバ工数入力,
+    parseCsv("メンバID,PJコード,期間,予定工数\n12345,TEST,2026/12/01,-1\n,TEST,2026年10月前半,1\n12345,TEST,2026/10/02,1\n12345,TEST,2026年10月前半,2"),
+    [],
+    refs,
+  );
+  assert.ok(effort.errors.some((e) => e.startsWith("2行目") && e.includes("期間")));
+  assert.ok(effort.errors.some((e) => e.startsWith("2行目") && e.includes("0 以上")));
+  assert.ok(effort.errors.some((e) => e.startsWith("3行目") && e.includes("必須")));
+  assert.ok(effort.errors.some((e) => e.startsWith("5行目") && e.includes("4 行目と重複")));
+
+  const member = planImport(INPUT_SHEETS.メンバマスタ, parseCsv("メンバID,名前,属性\nA,山田,派遣"), [], refs);
+  assert.ok(member.errors.some((e) => e.includes("社員 / BP")));
+
+  const missing = planImport(INPUT_SHEETS.PJメンバ割当, parseCsv("PJコード\nTEST"), [], refs);
+  assert.ok(missing.errors.some((e) => e.includes("「メンバID」がありません")));
+});
+
+test("planImport: 未登録のマスタは警告 (取り込みは可)", () => {
+  const plan = planImport(INPUT_SHEETS.PJメンバ割当, parseCsv("PJコード,メンバID\nNEW,99999"), [], refs);
+  assert.deepEqual(plan.errors, []);
+  assert.equal(plan.warnings.length, 2);
+});
+
+test("planImport: 既存行との突き合わせ", () => {
+  const existing = [
+    { values: ["TEST", "test", 100000], importId: "" }, // 手入力・CSV にある → 置き換え
+    { values: ["LOCAL", "手入力", 1], importId: "" }, // 手入力・CSV に無い → 残す
+    { values: ["", "", ""], importId: "" }, // 空行 → 捨てる
+    { values: ["OLD", "前回取込", 1], importId: "x-0001" }, // 前回取込・CSV に無い → 消える
+    { values: ["TEST2", "前回取込", 1], importId: "x-0002" }, // 前回取込・CSV にある → 置き換え
+  ];
+  const plan = planImport(INPUT_SHEETS.PJマスタ, parseCsv("PJコード,PJ名,見積費用\nTEST,新,200000\nTEST2,新2,"), existing, refs);
+  assert.deepEqual(plan.errors, []);
+  assert.equal(plan.replacedManual, 1);
+  assert.equal(plan.removedImported, 1);
+  assert.deepEqual(
+    plan.keptManual.map(({ values: [code] }) => code),
+    ["LOCAL"],
+  );
+  assert.deepEqual(plan.rows, [
+    ["TEST", "新", 200000],
+    ["TEST2", "新2", ""],
+  ]);
+});
+
+test("planImport: データ行が無い", () => {
+  assert.ok(planImport(INPUT_SHEETS.PJマスタ, parseCsv("PJコード,PJ名"), [], refs).errors.length > 0);
+  assert.ok(planImport(INPUT_SHEETS.PJマスタ, parseCsv(""), [], refs).errors.length > 0);
+});
