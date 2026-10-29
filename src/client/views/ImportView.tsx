@@ -2,7 +2,7 @@
 import { useRef, useState } from "react";
 import { fromNullable, none, some, type Maybe } from "../../shared/maybe";
 import { INPUT_SHEETS } from "../../shared/sheets";
-import { INPUT_SHEET_NAMES, type ImportPreview, type InputSheetName } from "../../shared/types";
+import { INPUT_SHEET_NAMES, type ImportMode, type ImportPreview, type InputSheetName } from "../../shared/types";
 import { callServer, closeDialog } from "../lib/gas";
 import { cn } from "../lib/cn";
 import { errorText, useMessage } from "../lib/useMessage";
@@ -12,6 +12,12 @@ import { Button, Card, Label, MessageText, Page, SectionTitle, Select, Table, Ta
 type Encoding = "Shift_JIS" | "UTF-8";
 
 /** 文字コードの選択肢 ([値, 表示名]) */
+/** 取り込み方の選択肢 (値・表示・説明) */
+const MODES: ReadonlyArray<readonly [ImportMode, string, string]> = [
+  ["merge", "追加・更新", "CSV の行を追加し、同じキーの行は CSV の内容で更新します。CSV に無い行はそのまま残ります。"],
+  ["replace", "全件置き換え", "シートを CSV の内容にします。CSV に無い行は削除されます。"],
+];
+
 const ENCODINGS: ReadonlyArray<readonly [Encoding, string]> = [
   ["Shift_JIS", "Shift-JIS (Excel)"],
   ["UTF-8", "UTF-8"],
@@ -84,17 +90,18 @@ const MessageList = ({ items, tone }: { items: string[]; tone: "error" | "warn" 
  * @param props.preview サーバーから返った確認結果
  */
 const PreviewPanel = ({ preview }: { preview: ImportPreview }) => {
-  const { target, total, replacedManual, removedImported, keptManual, errors, warnings, sample } = preview;
+  const { target, total, updated, added, removed, kept, errors, warnings, sample } = preview;
   /** 先頭数行の表の見出し */
   const labels = INPUT_SHEETS[target].inputs.map(({ label }) => label);
   return (
     <Card className="flex min-h-0 flex-1 flex-col gap-2">
       <SectionTitle>確認結果</SectionTitle>
-      <div className="grid grid-cols-4 gap-2">
-        <Stat label="取り込む行" value={total} />
-        <Stat label="置き換わる手入力の行" value={replacedManual} tone="warn" />
-        <Stat label="消える前回の取込行" value={removedImported} tone="warn" />
-        <Stat label="残る手入力の行" value={keptManual} />
+      <div className="grid grid-cols-5 gap-2">
+        <Stat label="CSV の行" value={total} />
+        <Stat label="更新する行" value={updated} tone="warn" />
+        <Stat label="追加する行" value={added} />
+        <Stat label="削除する行" value={removed} tone="warn" />
+        <Stat label="そのまま残る行" value={kept} />
       </div>
       {errors.length > 0 && <p className="text-xs font-bold text-red-700">次の問題があるため取り込めません。CSV を直してください。</p>}
       <MessageList items={errors} tone="error" />
@@ -132,6 +139,8 @@ export const ImportView = () => {
   const [target, setTarget] = useState<InputSheetName>(firstSheet);
   /** CSV ファイルの文字コード */
   const [encoding, setEncoding] = useState<Encoding>("Shift_JIS");
+  /** 取り込み方 */
+  const [mode, setMode] = useState<ImportMode>("merge");
   /** 選んだ CSV ファイル */
   const [file, setFile] = useState<Maybe<File>>(none);
   /** 確認結果と、確認に使った CSV の内容 (取り込みにも同じ内容を使う) */
@@ -172,7 +181,7 @@ export const ImportView = () => {
       some: (csv) =>
         run(async () => {
           const text = await readFileAsText(csv, encoding);
-          setPreview(some({ preview: await callServer("previewCsvImport", text, target), text }));
+          setPreview(some({ preview: await callServer("previewCsvImport", text, target, mode), text }));
         }),
     });
   };
@@ -184,9 +193,14 @@ export const ImportView = () => {
       .match({
         none: async () => show("先に「内容を確認」を押してください。", "error"),
         some: async ({ text }) => {
-          if (!window.confirm(`「${target}」に取り込みます。前回 CSV で取り込んだ行は、今回の内容で置き換わります。よろしいですか？`)) return;
+          /** 確認のメッセージ */
+          const question =
+            mode === "replace"
+              ? `「${target}」を CSV の内容に置き換えます。CSV に無い行は削除されます。よろしいですか？`
+              : `「${target}」に CSV の行を追加・更新します。同じキーの行は CSV の内容で上書きされます。よろしいですか？`;
+          if (!window.confirm(question)) return;
           await run(async () => {
-            show(await callServer("processCsvImport", text, target), "success");
+            show(await callServer("processCsvImport", text, target, mode), "success");
             setPreview(none);
             setFile(none);
             fromNullable(fileInput.current).ifSome((input) => (input.value = ""));
@@ -219,8 +233,33 @@ export const ImportView = () => {
           <p className="mt-1.5 text-[11px] text-gray-600">CSV の 1 行目 (見出し) に次の列名を入れてください (順番は自由)。</p>
           <ColumnChips target={target} />
           <p className="mt-1.5 text-[11px] text-gray-600">
-            取り込んだ行は「CSV取込」列にチェックが付いて灰色になり、手で変更できなくなります (保護され、変更しても元に戻ります)。手入力の行は残りますが、キーが同じ行は CSV の内容で置き換わります。
+            CSV の行とシートの行はキー (青の列) で突き合わせます。CSV に無い列 (PJ開始時期など) は、シートの値が残ります。
           </p>
+        </div>
+
+        <div>
+          <Label>取り込み方</Label>
+          <div className="space-y-1">
+            {MODES.map(([value, label, description]) => (
+              <label key={value} className="flex cursor-pointer items-start gap-1.5">
+                <input
+                  type="radio"
+                  name="mode"
+                  value={value}
+                  checked={mode === value}
+                  className="mt-0.5"
+                  onChange={() => {
+                    setMode(value);
+                    reset();
+                  }}
+                />
+                <span>
+                  <span className="font-bold">{label}</span>
+                  <span className="ml-1.5 text-[11px] text-gray-600">{description}</span>
+                </span>
+              </label>
+            ))}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-end gap-6">

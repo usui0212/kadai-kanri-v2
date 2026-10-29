@@ -42,7 +42,7 @@ const SECTIONS: PanelSection[] = [
       {
         image: "SORT",
         fn: "sortSheets",
-        description: "入力シートを並べ替えます (マスタ: ID・コード順 / 割当: PJコード→メンバID / 工数: メンバID→PJコード→期間)。CSV 取込行と手入力の行はそれぞれの中で並べ替えます。",
+        description: "入力シートを並べ替えます (マスタ: ID・コード順 / 割当: PJコード→メンバID / 工数: メンバID→PJコード→期間 / 休暇: メンバID→休暇開始日)。",
       },
     ],
   },
@@ -98,7 +98,7 @@ export const setupPanel = (): void => {
   sheet
     .getRange("B2")
     .setValue("ボタンを押すと、上部メニュー「課題管理表V2」と同じ処理を実行します。")
-    .setFontColor(COLOR.IMPORTED_FONT);
+    .setFontColor(COLOR.SUB_FONT);
 
   /** 次に書き込む行 */
   let row = 4;

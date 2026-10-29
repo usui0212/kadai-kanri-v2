@@ -1,9 +1,9 @@
 /**
  * シートの列構成 (見出し・表示形式・列幅・自動計算列の数式)。
- * 入力列は shared/sheets.ts の INPUT_SHEETS、その後ろに自動計算列、最後に取込ID / 取込日時を置く。
+ * 入力列は shared/sheets.ts の INPUT_SHEETS、その後ろに自動計算列を置く。
  * 自動計算列は「見出しセルに置いた配列数式」(={"見出し";ARRAYFORMULA(...)}) で全行を計算する。
  */
-import { IMPORT_META_LABELS, INPUT_SHEETS } from "../shared/sheets";
+import { INPUT_SHEETS } from "../shared/sheets";
 import type { ColumnType, InputSheetName } from "../shared/types";
 
 /** シート名 */
@@ -17,6 +17,9 @@ export const SHEET = {
   PJ_SUMMARY: "PJ集計",
   MEMBER_LOAD: "メンバ稼働状況",
   SCHEDULE: "スケジュール表",
+  VACATION: "休暇予定",
+  VACATION_DAYS: "休暇日数",
+  /** (廃止) CSV 取り込み時の値の控え。初期設定で削除するためだけに名前を残している */
   SNAPSHOT: "_取込データ",
 } as const satisfies Record<string, string>;
 
@@ -26,7 +29,7 @@ export const NAMED = {
   UNIT_PRICE: "EstimateUnitPrice",
   /** 1 日あたり稼働時間 (設定!B3) */
   HOURS_PER_DAY: "HoursPerDay",
-  /** 取込担当者のメールアドレス (設定!B4)。CSV 取込行を編集 (取り込み直し) できる人 */
+  /** (廃止) 取込担当者のメールアドレス (設定!B4)。初期設定で取り除くためだけに名前を残している */
   IMPORT_EDITORS: "ImportEditors",
   /** 期間 (設定!E2:E) */
   PERIODS: "Periods",
@@ -42,20 +45,16 @@ export const COLOR = {
   HEADER_INPUT: "#1f4e79",
   /** 自動計算列の見出し */
   HEADER_AUTO: "#7f7f7f",
-  /** 取込ID・取込日時の列の見出し */
-  HEADER_META: "#a6a6a6",
   /** 自動計算列のセル */
   AUTO_CELL: "#f3f3f3",
-  /** CSV で取り込んだ行のセル */
-  IMPORTED_CELL: "#e8eaed",
-  /** CSV で取り込んだ行の文字 */
-  IMPORTED_FONT: "#5f6368",
   /** エラー (重複・超過など) */
   ERROR: "#f4cccc",
   /** 警告 (未割当・上限ちょうどなど) */
   WARN: "#fff2cc",
   /** 白 */
   WHITE: "#ffffff",
+  /** 補足の文字 (薄い灰色) */
+  SUB_FONT: "#5f6368",
 } as const;
 
 /** 入力列の値の型ごとの表示形式 */
@@ -66,8 +65,8 @@ export const NUMBER_FORMATS: Record<ColumnType, string> = {
   date: "yyyy/mm/dd",
 };
 
-/** 列の種類 (input: 入力列 / auto: 自動計算列 / meta: 取込ID・取込日時) */
-export type ColumnKind = "input" | "auto" | "meta";
+/** 列の種類 (input: 入力列 / auto: 自動計算列) */
+export type ColumnKind = "input" | "auto";
 
 /** シートの列の定義 (見出し・書式・数式) */
 export type SheetColumn = {
@@ -173,12 +172,15 @@ const AUTO_COLUMNS: Record<InputSheetName, SheetColumn[]> = {
       ...auto(
         "稼働余裕",
         80,
+        // 営業日数 − 休暇日数 (休暇日数シート) − 全 PJ の予定工数
         `={"稼働余裕";MAP(A2:A,C2:C,LAMBDA(m,p,IF(OR(m="",p=""),"",` +
-          `IFERROR(VLOOKUP(p,${ref(SHEET.SETTINGS, "E:H")},4,FALSE)-SUMIFS(D2:D,A2:A,m,C2:C,p),""))))}`,
+          `IFERROR(VLOOKUP(p,${ref(SHEET.SETTINGS, "E:H")},4,FALSE)` +
+          `-IFERROR(INDEX(${ref(SHEET.VACATION_DAYS, "C3:ZZ")},MATCH(m,${ref(SHEET.VACATION_DAYS, "A3:A")},0),MATCH(p,${ref(SHEET.VACATION_DAYS, "C1:ZZ1")},0)),0)` +
+          `-SUMIFS(D2:D,A2:A,m,C2:C,p),""))))}`,
         '+0.0#;[Red]-0.0#;0',
       ),
       note:
-        "そのメンバのその期間の、あと何人日入れられるか (= 営業日数 − 全 PJ の予定工数の合計)。\n" +
+        "そのメンバのその期間の、あと何人日入れられるか (= 営業日数 − 休暇日数 − 全 PJ の予定工数の合計)。\n" +
         "マイナス (赤) は営業日数を超えています。0 (黄色) はちょうど埋まっています。自動計算の列です。入力しないでください。",
     },
     lookup("名前", "A", SHEET.MEMBER, 2, 120),
@@ -203,25 +205,41 @@ const AUTO_COLUMNS: Record<InputSheetName, SheetColumn[]> = {
         `IF(COUNTIFS(${ref(SHEET.ASSIGN, "A:A")},B2:B,${ref(SHEET.ASSIGN, "B:B")},A2:A)=0,"未割当","OK"))))}`,
     ),
   ],
+  休暇予定: [
+    lookup("名前", "A", SHEET.MEMBER, 2, 120),
+    auto(
+      "休暇日数",
+      80,
+      // 開始日〜終了日 (空欄なら開始日) の営業日数。半休は 0.5 日
+      `={"休暇日数";MAP(A2:A,B2:B,C2:C,D2:D,LAMBDA(m,s,e,k,IF(OR(m="",NOT(ISNUMBER(s))),"",` +
+        `LET(last,IF(ISNUMBER(e),e,s),IF(last<s,"",NETWORKDAYS(s,last,{${NAMED.HOLIDAYS};${NAMED.COMPANY_HOLIDAYS}})` +
+        `*IF(OR(k="午前半休",k="午後半休"),0.5,1))))))}`,
+      "0.0#",
+    ),
+    {
+      ...auto(
+        "チェック",
+        90,
+        `={"チェック";MAP(A2:A,B2:B,C2:C,D2:D,LAMBDA(m,s,e,k,IF(AND(m="",s=""),"",` +
+          `IF(NOT(ISNUMBER(s)),"開始日なし",` +
+          `IF(COUNTIFS(A2:A,m,B2:B,s)>1,"重複",` +
+          `IF(AND(ISNUMBER(e),ISNUMBER(s),e<s),"日付エラー",` +
+          `IF(OR(s<MIN(${ref(SHEET.SETTINGS, "F2:F")}),IF(ISNUMBER(e),e,s)>MAX(${ref(SHEET.SETTINGS, "G2:G")})),"期間外",` +
+          `IF(AND(OR(k="午前半休",k="午後半休"),ISNUMBER(e),e<>s),"半休は1日","OK"))))))))}`,
+      ),
+      note:
+        "開始日なし: 休暇開始日が日付でない (赤)\n" +
+        "重複: 同じメンバ・休暇開始日の行が 2 行以上 (赤)\n" +
+        "日付エラー: 休暇終了日が休暇開始日より前 (赤)\n" +
+        "期間外: 設定シートの期間の外の日付 (黄。休暇日数には期間の中の日だけを数えます)\n" +
+        "半休は1日: 半休なのに終了日が開始日と違う (黄)\n" +
+        "自動計算の列です。入力しないでください。",
+    },
+  ],
 };
 
-/** 取込ID・取込日時・CSV取込 の列の見出し */
-const [ID_LABEL, AT_LABEL, FLAG_LABEL] = IMPORT_META_LABELS;
-
-/** 取込ID・取込日時・CSV取込 (フラグ) の列 (入力シートの最後に置く) */
-const META_COLUMNS: SheetColumn[] = [
-  { label: ID_LABEL, kind: "meta", width: 150, format: "@", note: "CSV で取り込んだ行に付く ID です。" },
-  { label: AT_LABEL, kind: "meta", width: 130, format: "yyyy/mm/dd hh:mm", note: "CSV で取り込んだ日時" },
-  {
-    label: FLAG_LABEL,
-    kind: "meta",
-    width: 70,
-    note: "CSV で取り込んだ行にはチェックが付きます。チェックの付いた行は手で変更できません (変更しても元に戻ります)。変更するときは CSV を取り込み直してください。",
-  },
-];
-
 /**
- * 入力シートの全列 (入力列 → 自動計算列 → 取込ID・取込日時・CSV取込)。
+ * 入力シートの全列 (入力列 → 自動計算列)。
  * @param name 入力シートの名前
  * @returns A 列から順の列の定義
  */
@@ -230,26 +248,10 @@ export const inputSheetColumns = (name: InputSheetName): SheetColumn[] => [
     ({ label, type, width, note }): SheetColumn => ({ label, kind: "input", width, format: NUMBER_FORMATS[type], note }),
   ),
   ...AUTO_COLUMNS[name],
-  ...META_COLUMNS,
 ];
 
-/** 取込ID・取込日時・CSV取込 の列数 */
-export const IMPORT_META_COLUMN_COUNT = IMPORT_META_LABELS.length;
-
-/**
- * 取込ID の列番号 (1 始まり)。取込日時・CSV取込 はその右に続く。
- * @param name 入力シートの名前
- * @returns 列番号
- */
-export const importIdCol = (name: InputSheetName): number =>
-  INPUT_SHEETS[name].inputs.length + AUTO_COLUMNS[name].length + 1;
-
-/**
- * CSV取込 (フラグ) の列番号 (1 始まり)。入力シートの最後の列。
- * @param name 入力シートの名前
- * @returns 列番号
- */
-export const importFlagCol = (name: InputSheetName): number => importIdCol(name) + IMPORT_META_COLUMN_COUNT - 1;
+/** (廃止) 以前、入力シートの最後に置いていた CSV 取り込みの目印の列。初期設定で削除する */
+export const LEGACY_IMPORT_LABELS = ["取込ID", "取込日時", "CSV取込"] as const;
 
 /**
  * 列番号 (1 始まり) → A1 の列記号。

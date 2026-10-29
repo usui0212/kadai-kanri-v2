@@ -7,7 +7,7 @@ import { parseCsv } from "../../shared/csv";
 import { planImport, type ExistingRow } from "../../shared/importPlan";
 import { searchRows } from "../../shared/search";
 import { INPUT_SHEETS, getInputSheet } from "../../shared/sheets";
-import { INPUT_SHEET_NAMES, type InputSheetName, type PeriodDef } from "../../shared/types";
+import { INPUT_SHEET_NAMES, type ImportMode, type InputSheetName, type PeriodDef } from "../../shared/types";
 
 /** 期間 (2026年10月から 12 か月分) */
 const periods: PeriodDef[] = Array.from({ length: 12 }).flatMap((_, i) => {
@@ -28,15 +28,16 @@ const periods: PeriodDef[] = Array.from({ length: 12 }).flatMap((_, i) => {
 /** 入力シートの内容 (メモリ上のデータ) */
 const sheets: Record<InputSheetName, ExistingRow[]> = {
   メンバマスタ: [
-    { values: ["12345", "テスト社員", "DX", "", "社員", 6875], importId: "" },
-    { values: ["54321", "テストBP", "", "", "BP", 6875], importId: "" },
+    { values: ["12345", "テスト社員", "DX", "", "社員", 6875] },
+    { values: ["54321", "テストBP", "", "", "BP", 6875] },
   ],
   PJマスタ: [
-    { values: ["TEST", "test", 100000], importId: "" },
-    { values: ["TEST2", "test2", 55000], importId: "20261001-090000-0001" },
+    { values: ["TEST", "test", 100000] },
+    { values: ["TEST2", "test2", 55000] },
   ],
-  PJメンバ割当: [{ values: ["TEST", "12345"], importId: "" }],
-  メンバ工数入力: [{ values: ["12345", "TEST", "2026年10月前半", 10, 10], importId: "" }],
+  PJメンバ割当: [{ values: ["TEST", "12345"] }],
+  メンバ工数入力: [{ values: ["12345", "TEST", "2026年10月前半", 10, 10] }],
+  休暇予定: [{ values: ["12345", "2026/12/28", "2027/01/05", "全日", "年末年始"] }],
 };
 
 /**
@@ -50,39 +51,41 @@ const keys = (name: InputSheetName) => new Set(sheets[name].map(({ values: [key]
  * CSV 取り込みの計画を立てる。
  * @param csvText CSV ファイルの内容
  * @param target 取り込み先のシート
+ * @param mode 取り込み方
  * @returns 取り込みの計画
  */
-const plan = (csvText: string, target: InputSheetName) =>
-  planImport(getInputSheet(target), parseCsv(csvText), sheets[target], {
-    members: keys("メンバマスタ"),
-    pjs: keys("PJマスタ"),
-    periods,
-  });
+const plan = (csvText: string, target: InputSheetName, mode: ImportMode) =>
+  planImport(
+    getInputSheet(target),
+    parseCsv(csvText),
+    sheets[target],
+    { members: keys("メンバマスタ"), pjs: keys("PJマスタ"), periods },
+    mode,
+  );
 
 /** ServerApi のモック実装 */
 export const mockServer: ServerApi = {
   /** CSV を取り込んだ場合の結果を確認する */
-  previewCsvImport: (csvText, target) => {
-    const result = plan(csvText, target);
+  previewCsvImport: (csvText, target, mode) => {
+    const result = plan(csvText, target, mode);
     return {
       target,
+      mode,
       total: result.rows.length,
-      replacedManual: result.replacedManual,
-      removedImported: result.removedImported,
-      keptManual: result.keptManual.length,
+      updated: result.updated,
+      added: result.added,
+      removed: result.removed,
+      kept: result.kept.length,
       errors: result.errors,
       warnings: result.warnings,
       sample: result.rows.slice(0, 5).map((row) => row.map(String)),
     };
   },
   /** CSV を取り込む (メモリ上のデータを置き換える) */
-  processCsvImport: (csvText, target) => {
-    const result = plan(csvText, target);
+  processCsvImport: (csvText, target, mode) => {
+    const result = plan(csvText, target, mode);
     if (result.errors.length > 0) throw new Error(`取り込めません。\n${result.errors.join("\n")}`);
-    sheets[target] = [
-      ...result.rows.map((values, i) => ({ values, importId: `mock-${String(i + 1).padStart(4, "0")}` })),
-      ...result.keptManual,
-    ];
+    sheets[target] = [...result.rows.map((values) => ({ values })), ...result.kept];
     return `「${target}」に ${result.rows.length} 件を取り込みました。(モック)`;
   },
   /** 検索できるシートの名前 */

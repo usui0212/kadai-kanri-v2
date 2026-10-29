@@ -1,13 +1,16 @@
 /**
  * 入力シートの列定義 (A 列から順に)。
  * CSV 取り込み・初期設定・画面表示のすべてがこの定義を使う。
- * 自動計算列と取込ID / 取込日時の列は、この後ろにサーバー側 (server/layout.ts) で付け足す。
+ * 自動計算列は、この後ろにサーバー側 (server/layout.ts) で付け足す。
  */
 import { fromNullable } from "./maybe";
 import type { InputSheetDef, InputSheetName } from "./types";
 
 /** メンバマスタの「属性」の選択肢 */
 export const MEMBER_TYPES = ["社員", "BP"] as const;
+
+/** 休暇予定の「区分」の選択肢 (半休は 0.5 日として数える) */
+export const VACATION_KINDS = ["全日", "午前半休", "午後半休"] as const;
 
 /** 入力シートごとの列定義 */
 export const INPUT_SHEETS: Record<InputSheetName, InputSheetDef> = {
@@ -85,13 +88,43 @@ export const INPUT_SHEETS: Record<InputSheetName, InputSheetDef> = {
       { key: "actualDays", label: "実績工数", type: "days", required: false, width: 80, note: "単位: 人日" },
     ],
   },
+  休暇予定: {
+    name: "休暇予定",
+    inputs: [
+      { key: "memberId", label: "メンバID", type: "text", required: true, isKey: true, ref: "member", width: 100, note: "メンバマスタから選択" },
+      {
+        key: "vacationStart",
+        label: "休暇開始日",
+        type: "date",
+        required: true,
+        isKey: true,
+        withinPeriods: true,
+        width: 100,
+        note: "休暇の初日 (例: 2026/12/28)。設定シートの期間の中の日付にしてください",
+      },
+      {
+        key: "vacationEnd",
+        label: "休暇終了日",
+        type: "date",
+        required: false,
+        endOf: "vacationStart",
+        withinPeriods: true,
+        width: 100,
+        note: "休暇の最終日。1 日だけの休暇は空欄でもかまいません (休暇開始日と同じ日になります)",
+      },
+      {
+        key: "vacationKind",
+        label: "区分",
+        type: "text",
+        required: false,
+        choices: VACATION_KINDS,
+        width: 80,
+        note: "全日 / 午前半休 / 午後半休 (空欄は全日)。半休は 0.5 日として数えます",
+      },
+      { key: "vacationMemo", label: "備考", type: "text", required: false, width: 200 },
+    ],
+  },
 };
-
-/**
- * CSV で取り込んだ行の目印として、各入力シートの最後に置く列 (取込ID・取込日時・CSV取込フラグ)。
- * CSV取込 列にチェック (TRUE) が付いた行は手で変更できない。
- */
-export const IMPORT_META_LABELS = ["取込ID", "取込日時", "CSV取込"] as const;
 
 /**
  * シート名から入力シートの定義を取得する。

@@ -2,7 +2,7 @@
  * 入力シートの行の並び順 (シートには触らない純粋な処理)。
  * キーの列 (shared/sheets.ts の isKey) を定義の順に比べる。
  *   メンバマスタ: メンバID / PJマスタ: PJコード / PJメンバ割当: PJコード → メンバID /
- *   メンバ工数入力: メンバID → PJコード → 期間 (期間は設定シートの順)
+ *   メンバ工数入力: メンバID → PJコード → 期間 (期間は設定シートの順) / 休暇予定: メンバID → 休暇開始日
  * 文字列は自然順 (PJ2 が PJ10 より前)。キーが空の行は最後。
  */
 import { naturalCompare } from "./sheets";
@@ -13,7 +13,15 @@ import type { InputSheetDef } from "./types";
  * @param v セルの値
  * @returns 文字列 (null / undefined は空文字)
  */
-const text = (v: unknown): string => (v === null || v === undefined ? "" : String(v).trim());
+const text = (v: unknown): string => {
+  if (v === null || v === undefined) return "";
+  // 日付のセルは yyyy/MM/dd にして比べる (日付の順に並ぶ)
+  if (Object.prototype.toString.call(v) === "[object Date]") {
+    const d = v as Date;
+    return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}`;
+  }
+  return String(v).trim();
+};
 
 /**
  * 入力シートの行を比べる関数を作る。

@@ -5,13 +5,12 @@
  */
 import type { ServerApi } from "../shared/api";
 import { getInputSheet } from "../shared/sheets";
-import type { InputSheetName } from "../shared/types";
+import type { ImportMode, InputSheetName } from "../shared/types";
 import { JOIN_START_COL, PJ_END_COL, fillAssignDates } from "./assignDates";
 import { importCsv, previewImport } from "./csvImport";
 import { fromNullable } from "../shared/maybe";
 import { openApp, openSidebar } from "./dialogs";
 import { syncEffortRows, syncMessage } from "./effortSync";
-import { guardImportedRows } from "./importGuard";
 import { SHEET } from "./layout";
 import { addMonths, writeHolidays } from "./periods";
 import { buildScheduleSheet } from "./schedule";
@@ -39,11 +38,10 @@ export const onOpen = () => {
 
 // ---------- シンプルトリガー ----------
 /**
- * セルを編集したとき (シンプルトリガー): CSV で取り込んだ行が手で変更されたら元に戻す。
+ * セルを編集したとき (シンプルトリガー): PJメンバ割当の参加時期の既定値を入れ、メンバ工数入力の行を作り直す。
  * @param e 編集イベント
  */
 export const onEdit = (e: GoogleAppsScript.Events.SheetsOnEdit) => {
-  guardImportedRows(e);
   fillDatesAfterEdit(e);
   syncAfterAssignEdit(e);
 };
@@ -112,7 +110,7 @@ const syncAfterAssignEdit = (e: GoogleAppsScript.Events.SheetsOnEdit) => {
 // ---------- メニューから呼ぶ処理 ----------
 /** メニュー「CSVインポート」: CSV インポート画面をダイアログで開く */
 export const showDialogForImport = () => {
-  openApp({ view: "import" }, "CSVインポート", 720, 640);
+  openApp({ view: "import" }, "CSVインポート", 760, 760);
 };
 
 /** メニュー「検索」: 検索画面をサイドバーで開く */
@@ -160,23 +158,32 @@ export const generateScheduleSheet = () => {
 
 // ---------- google.script.run から呼ばれる API ----------
 /**
+ * クライアントから受け取った取り込み方を確かめる (知らない値は追加・更新にする)。
+ * @param mode 取り込み方
+ * @returns 取り込み方
+ */
+const toMode = (mode: unknown): ImportMode => (mode === "replace" ? "replace" : "merge");
+
+/**
  * CSV を取り込んだ場合の結果を確認する (シートは変更しない)。
  * @param csvText CSV ファイルの内容
  * @param target 取り込み先のシート
+ * @param mode 取り込み方 (merge: 追加・更新 / replace: 全件置き換え)
  * @returns 確認結果
  */
-export const previewCsvImport = (csvText: string, target: InputSheetName) => {
-  return previewImport(csvText, getInputSheet(target).name);
+export const previewCsvImport = (csvText: string, target: InputSheetName, mode: ImportMode) => {
+  return previewImport(csvText, getInputSheet(target).name, toMode(mode));
 };
 
 /**
  * CSV を取り込む。
  * @param csvText CSV ファイルの内容
  * @param target 取り込み先のシート
+ * @param mode 取り込み方 (merge: 追加・更新 / replace: 全件置き換え)
  * @returns 処理結果のメッセージ
  */
-export const processCsvImport = (csvText: string, target: InputSheetName) => {
-  return importCsv(csvText, getInputSheet(target).name);
+export const processCsvImport = (csvText: string, target: InputSheetName, mode: ImportMode) => {
+  return importCsv(csvText, getInputSheet(target).name, toMode(mode));
 };
 
 /**

@@ -1,18 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PJ_SUMMARY_COLUMNS, importIdCol, inputSheetColumns } from "../src/server/layout";
+import { PJ_SUMMARY_COLUMNS, inputSheetColumns } from "../src/server/layout";
 
-test("列の並び: 入力列 → 自動計算列 → 取込ID・取込日時・CSV取込", () => {
+test("列の並び: 入力列 → 自動計算列 (取込ID などの列は無い)", () => {
   assert.deepEqual(
     inputSheetColumns("PJマスタ").map(({ label }) => label),
-    ["PJコード", "PJ名", "見積費用", "PJ開始時期", "PJ終了時期", "見積工数", "取込ID", "取込日時", "CSV取込"],
+    ["PJコード", "PJ名", "見積費用", "PJ開始時期", "PJ終了時期", "見積工数"],
   );
   assert.deepEqual(
     inputSheetColumns("PJメンバ割当").map(({ label }) => label),
-    ["PJコード", "メンバID", "PJ参加開始時期", "PJ参加終了時期", "PJ名", "名前", "チェック", "取込ID", "取込日時", "CSV取込"],
+    ["PJコード", "メンバID", "PJ参加開始時期", "PJ参加終了時期", "PJ名", "名前", "チェック"],
   );
-  assert.equal(importIdCol("PJマスタ"), 7);
-  assert.equal(importIdCol("PJメンバ割当"), 8);
+  assert.deepEqual(
+    inputSheetColumns("休暇予定").map(({ label }) => label),
+    ["メンバID", "休暇開始日", "休暇終了日", "区分", "備考", "名前", "休暇日数", "チェック"],
+  );
 });
 
 test("PJ集計は PJマスタの PJコード・PJ名・見積費用・見積工数 (A, B, C, F 列) を写す", () => {

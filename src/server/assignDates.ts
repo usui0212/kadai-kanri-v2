@@ -2,7 +2,6 @@
  * PJ の開始・終了時期と、PJメンバ割当の参加時期。
  * - PJメンバ割当の PJ参加開始時期・PJ参加終了時期が空欄なら、PJマスタの PJ開始時期・PJ終了時期を入れる (既定値)
  * - PJコードを別の PJ に変えたとき、参加時期が前の PJ の時期のままなら、新しい PJ の時期に入れ替える
- * - CSV で取り込んだ行 (取込ID のある行) には触らない (CSV 取り込みのときに既定値を入れている)
  */
 import { fromNullable } from "../shared/maybe";
 import { INPUT_SHEETS } from "../shared/sheets";
@@ -84,7 +83,7 @@ const sameDate = (a: unknown, b: unknown): boolean =>
   isDate(a) && isDate(b) ? a.getTime() === b.getTime() : !isDate(a) && !isDate(b);
 
 /**
- * PJメンバ割当の手入力の行で、空欄の参加時期に PJマスタの時期を入れる。
+ * PJメンバ割当の行で、空欄の参加時期に PJマスタの時期を入れる。
  * @param replaced PJコードを変えた行 (行番号 → 変える前の PJコード)。参加時期が前の PJ の時期のままなら新しい PJ の時期にする
  * @returns 書き換えた行の数
  */
@@ -97,7 +96,6 @@ export const fillAssignDates = (replaced: ReadonlyMap<number, string> = new Map(
       const { rows } = readSheetRows(sheet, SHEET.ASSIGN);
       /** 書き換える行 (行番号と、参加開始・参加終了の値) */
       const changes = rows
-        .filter(({ importId }) => importId === "")
         .flatMap(({ row, values }) => {
           const [pjCd, , start, end] = values as unknown[];
           return fromNullable(pjDates.get(str(pjCd).trim()))

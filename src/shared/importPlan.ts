@@ -3,21 +3,19 @@
  * - CSV の列は見出し名で対応づける (列の順番は自由。知らない列は無視)
  * - 値をシートの列の型に変換し、必須・選択肢・数値・日付・期間をチェックする
  * - PJメンバ割当の参加時期が空欄なら PJマスタの PJ開始時期・PJ終了時期を入れる
- * - 既存の行と主キーで突き合わせ、置き換わる行・消える行を数える
+ * - 既存の行と主キーで突き合わせ、置き換わる行・足す行・消える行を数える
+ *   (merge: CSV に無い行は残す / replace: CSV に無い行は消す)
  */
 import { fromNullable, fromPredicate, fromString, none, some, type Maybe } from "./maybe";
-import { IMPORT_META_LABELS } from "./sheets";
-import type { InputColumn, InputSheetDef, PeriodDef } from "./types";
+import type { ImportMode, InputColumn, InputSheetDef, PeriodDef } from "./types";
 
 /** シートに書き込むセルの値 (文字列か数値) */
 export type CellValue = string | number;
 
-/** シートに既にある行 (入力列の値と取込ID) */
+/** シートに既にある行 */
 export type ExistingRow = {
   /** 入力列の値 (A 列から順に) */
   values: readonly unknown[];
-  /** 取込ID (手入力の行は空文字) */
-  importId: string;
 };
 
 /** 参照チェックに使うマスタの値 */
@@ -48,12 +46,14 @@ export type ImportPlan = {
   warnings: string[];
   /** 書き込む行 (入力列の順、変換済み) */
   rows: CellValue[][];
-  /** 取り込み後も残す手入力の行 */
-  keptManual: ExistingRow[];
-  /** 手入力の行のうち、CSV の行で置き換わる件数 */
-  replacedManual: number;
-  /** 前回の取り込み行のうち、今回の CSV に無いため消える件数 */
-  removedImported: number;
+  /** 取り込み後もそのまま残すシートの行 (追加・更新のとき、CSV に無いキーの行) */
+  kept: ExistingRow[];
+  /** シートにある行のうち、CSV の行で置き換わる件数 */
+  updated: number;
+  /** CSV の行のうち、シートに無いキーの件数 */
+  added: number;
+  /** シートにある行のうち、CSV に無いため消える件数 (全件置き換えのときだけ) */
+  removed: number;
 };
 
 /** エラー・警告メッセージの最大件数 (超えた分は「ほか N 件」にまとめる) */
@@ -85,10 +85,25 @@ const text = (v: unknown): string => fromNullable(v).map(String).getOrElse("").t
  */
 export const keyOf = ({ inputs }: InputSheetDef, values: readonly unknown[]): string =>
   inputs
-    .map((col, i) => ({ col, value: text(at(values, i).getOrElse("")) }))
+    // 日付のセル (Date) と CSV の日付 (yyyy/MM/dd) が同じキーになるよう、toCellValue でそろえる
+    .map((col, i) => ({ col, value: text(at(values, i).map(toCellValue).getOrElse("")) }))
     .filter(({ col: { isKey } }) => isKey === true)
     .map(({ value }) => value)
     .join("\u001f");
+
+/**
+ * シートのセルの値を、書き込む値 (文字列か数値) にする。日付は yyyy/MM/dd にする。
+ * @param v セルの値
+ * @returns 文字列か数値
+ */
+export const toCellValue = (v: unknown): CellValue => {
+  if (typeof v === "number") return v;
+  if (Object.prototype.toString.call(v) === "[object Date]") {
+    const d = v as Date;
+    return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}`;
+  }
+  return text(v);
+};
 
 /**
  * 主キーの表示用文字列。
@@ -185,8 +200,19 @@ const convert = (col: InputColumn, raw: string, refs: ImportRefs): Converted => 
   if (raw === "") return required ? ng("", `「${label}」は必須です`) : ok("");
 
   if (type === "date") {
+    /** 設定シートの期間の最初の日・最後の日 (yyyy/MM/dd。期間の中だけを許す列のときだけ) */
+    const bounds = fromPredicate(refs.periods, (ps) => col.withinPeriods === true && ps.length > 0).map((ps) => ({
+      first: ps.map(({ start }) => start).sort()[0].replace(/-/g, "/"),
+      last: ps.map(({ end }) => end).sort()[ps.length - 1].replace(/-/g, "/"),
+    }));
     return parseDateText(raw).match({
-      some: (date) => ok(date),
+      some: (date) =>
+        bounds
+          .filter(({ first, last }) => date < first || date > last)
+          .match({
+            some: ({ first, last }) => ng(date, `「${label}」(${date}) が設定シートの期間 (${first}〜${last}) の外です`),
+            none: () => ok(date),
+          }),
       none: () => ng(raw, `「${label}」は日付 (例: 2026/10/01) にしてください (${raw})`),
     });
   }
@@ -293,16 +319,18 @@ const limit = (messages: string[]): string[] =>
  * @param csv CSV の内容 (1 行目は見出し行)
  * @param existing シートに既にある行
  * @param refs 参照チェックに使うマスタの値
- * @returns 書き込む行・残す手入力の行・件数・エラー・警告
+ * @param mode 取り込み方 (merge: 追加・更新 / replace: 全件置き換え)
+ * @returns 書き込む行・残すシートの行・件数・エラー・警告
  */
 export const planImport = (
   def: InputSheetDef,
   csv: readonly (readonly string[])[],
   existing: readonly ExistingRow[],
   refs: ImportRefs,
+  mode: ImportMode = "merge",
 ): ImportPlan => {
   /** エラーで止めるときの空の計画 */
-  const empty: ImportPlan = { errors: [], warnings: [], rows: [], keptManual: [], replacedManual: 0, removedImported: 0 };
+  const empty: ImportPlan = { errors: [], warnings: [], rows: [], kept: [], updated: 0, added: 0, removed: 0 };
   const [header = [], ...body] = csv;
   if (header.length === 0) return { ...empty, errors: ["CSVにデータがありません。"] };
   if (body.length === 0) return { ...empty, errors: ["CSVにデータ行がありません (1 行目は見出し行として扱います)。"] };
@@ -321,22 +349,34 @@ export const planImport = (
   }
 
   /** シートにある見出し名 (これ以外の CSV の列は使わない) */
-  const known = new Set<string>([...def.inputs.map(({ label }) => label), ...IMPORT_META_LABELS]);
+  const known = new Set<string>(def.inputs.map(({ label }) => label));
   /** 見出しについての警告 (任意の列が無い・使わない列がある) */
   const headerWarnings = [
     // 既定値のある列 (PJ参加開始時期など) は、無くても PJマスタの時期が入るので警告しない
     ...columnIndex
       .filter(({ col: { defaultFromPj }, index }) => index.isNone && defaultFromPj === undefined)
-      .map(({ col: { label } }) => `CSVに「${label}」列が無いため空欄で取り込みます`),
+      .map(({ col: { label } }) => `CSVに「${label}」列が無いため、シートにある行はその列の値を残します (新しい行は空欄)`),
     ...headers.filter((h) => h !== "" && !known.has(h)).map((h) => `CSVの「${h}」列は使いません`),
   ];
+
+  /** シートにある行 (主キー → 入力列の値)。CSV に無い列は、同じ主キーの行のこの値を残す */
+  const existingByKey = new Map(
+    existing.filter(({ values }) => values.some((v) => text(v) !== "")).map(({ values }) => [keyOf(def, values), values]),
+  );
 
   /** CSV のデータ行ごとの変換結果 (行番号・値・エラー・警告) */
   const converted = body.map((cells, i) => {
     /** CSV での行番号 (見出し行が 1 行目) */
     const line = i + 2;
-    const results = columnIndex.map(({ col, index }) =>
-      convert(col, index.flatMap((n) => at(cells, n)).map(text).getOrElse(""), refs),
+    /** CSV にある列の変換結果 (CSV に無い列は None) */
+    const fromCsv = columnIndex.map(({ col, index }) =>
+      index.map((n) => convert(col, at(cells, n).map(text).getOrElse(""), refs)),
+    );
+    /** シートにある同じ主キーの行 (主キーの列は必須なので必ず CSV にある) */
+    const sameKey = fromNullable(existingByKey.get(keyOf(def, fromCsv.map((r) => r.map(({ value }) => value).getOrElse(""))))) ;
+    /** CSV に無い列はシートの値を残す (同じ主キーの行が無ければ空欄) */
+    const results = fromCsv.map((r, colIndex) =>
+      r.getOrElseGet(() => ok(sameKey.flatMap((values) => at(values, colIndex)).map(toCellValue).getOrElse(""))),
     );
     const prefix = `${line}行目: `;
     /** 日付の既定値と、開始 ≦ 終了・PJ の期間内のチェック */
@@ -374,24 +414,24 @@ export const planImport = (
 
   /** CSV にある主キー */
   const csvKeys = new Set(firstLine.keys());
-  /** 手入力の行 (取込ID が空) か */
-  const isManual = ({ importId }: ExistingRow) => importId === "";
   /** 入力列のどこかに値がある行か */
   const hasValue = ({ values }: ExistingRow) => values.some((v) => text(v) !== "");
   /** CSV に同じ主キーの行があるか */
   const inCsv = (row: ExistingRow) => csvKeys.has(keyOf(def, row.values));
-
-  /** 値のある手入力の行 */
-  const manual = existing.filter(isManual).filter(hasValue);
-  /** 前回 CSV で取り込んだ行 */
-  const imported = existing.filter((row) => !isManual(row));
+  /** シートにある値のある行 */
+  const current = existing.filter(hasValue);
+  /** シートにある主キー */
+  const sheetKeys = new Set(current.map(({ values }) => keyOf(def, values)));
+  /** シートにあり、CSV に無い行 */
+  const notInCsv = current.filter((row) => !inCsv(row));
 
   return {
     errors: limit([...converted.flatMap(({ errors }) => errors), ...duplicateErrors]),
     warnings: limit([...headerWarnings, ...converted.flatMap(({ warnings }) => warnings)]),
     rows: converted.map(({ values }) => values),
-    keptManual: manual.filter((row) => !inCsv(row)),
-    replacedManual: manual.filter(inCsv).length,
-    removedImported: imported.filter((row) => !inCsv(row)).length,
+    kept: mode === "merge" ? notInCsv : [],
+    updated: current.filter(inCsv).length,
+    added: [...csvKeys].filter((key) => !sheetKeys.has(key)).length,
+    removed: mode === "replace" ? notInCsv.length : 0,
   };
 };

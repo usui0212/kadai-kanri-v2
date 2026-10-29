@@ -77,3 +77,26 @@ test("splitPeriodLabel", () => {
   assert.deepEqual(splitPeriodLabel("2026年10月前半"), { month: "2026年10月", half: "前半" });
   assert.deepEqual(splitPeriodLabel("Q1"), { month: "Q1", half: "" });
 });
+
+test("buildSchedule: 休暇があれば休暇の行を出し、稼働率は 予定 ÷ (営業日 − 休暇)", () => {
+  const rows = buildSchedule({
+    periods: [
+      { label: "P1", bizDays: 10 },
+      { label: "P2", bizDays: 10 },
+    ],
+    members: [{ id: "A", name: "a" }],
+    pjs: [{ code: "X", name: "x" }],
+    assigns: [{ pjCd: "X", memberId: "A" }],
+    efforts: [
+      { memberId: "A", pjCd: "X", period: "P1", plan: 8, actual: 0 },
+      { memberId: "A", pjCd: "X", period: "P2", plan: 9, actual: 0 },
+    ],
+    vacations: new Map([["A", [2, 0]]]),
+  });
+  const vacation = rows.find(({ kind }) => kind === "vacation");
+  assert.deepEqual(vacation?.cells, [2, 0]);
+  const totalPlan = rows.find(({ kind }) => kind === "totalPlan");
+  assert.deepEqual(totalPlan?.capacity, [8, 10]);
+  const rate = rows.find(({ kind }) => kind === "rate");
+  assert.deepEqual(rate?.cells, [1, 0.9]);
+});

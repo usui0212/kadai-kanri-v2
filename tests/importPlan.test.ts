@@ -65,26 +65,30 @@ test("planImport: 未登録のマスタは警告 (取り込みは可)", () => {
   assert.equal(plan.warnings.length, 2);
 });
 
-test("planImport: 既存行との突き合わせ", () => {
+test("planImport: 既存行との突き合わせ (追加・更新 / 全件置き換え)", () => {
   const existing = [
-    { values: ["TEST", "test", 100000], importId: "" }, // 手入力・CSV にある → 置き換え
-    { values: ["LOCAL", "手入力", 1], importId: "" }, // 手入力・CSV に無い → 残す
-    { values: ["", "", ""], importId: "" }, // 空行 → 捨てる
-    { values: ["OLD", "前回取込", 1], importId: "x-0001" }, // 前回取込・CSV に無い → 消える
-    { values: ["TEST2", "前回取込", 1], importId: "x-0002" }, // 前回取込・CSV にある → 置き換え
+    { values: ["TEST", "test", 100000] }, // CSV にある → 更新
+    { values: ["LOCAL", "手入力", 1] }, // CSV に無い → 追加・更新なら残す / 全件置き換えなら消す
+    { values: ["", "", ""] }, // 空行 → 数えない
   ];
-  const plan = planImport(INPUT_SHEETS.PJマスタ, parseCsv("PJコード,PJ名,見積費用\nTEST,新,200000\nTEST2,新2,"), existing, refs);
-  assert.deepEqual(plan.errors, []);
-  assert.equal(plan.replacedManual, 1);
-  assert.equal(plan.removedImported, 1);
+  const csv = parseCsv("PJコード,PJ名,見積費用\nTEST,新,200000\nNEW,新規,");
+  const merge = planImport(INPUT_SHEETS.PJマスタ, csv, existing, refs, "merge");
+  assert.deepEqual(merge.errors, []);
+  assert.equal(merge.updated, 1);
+  assert.equal(merge.added, 1);
+  assert.equal(merge.removed, 0);
   assert.deepEqual(
-    plan.keptManual.map(({ values: [code] }) => code),
+    merge.kept.map(({ values: [code] }) => code),
     ["LOCAL"],
   );
-  assert.deepEqual(plan.rows, [
+  assert.deepEqual(merge.rows, [
     ["TEST", "新", 200000, "", ""],
-    ["TEST2", "新2", "", "", ""],
+    ["NEW", "新規", "", "", ""],
   ]);
+
+  const replace = planImport(INPUT_SHEETS.PJマスタ, csv, existing, refs, "replace");
+  assert.equal(replace.removed, 1);
+  assert.deepEqual(replace.kept, []);
 });
 
 test("planImport: データ行が無い", () => {
@@ -144,4 +148,50 @@ test("planImport: 参加時期が PJ の時期の外なら警告、開始 > 終�
   );
   assert.equal(plan.warnings.filter((w) => w.startsWith("2行目")).length, 2);
   assert.ok(plan.errors.some((e) => e.startsWith("3行目") && e.includes("より前")));
+});
+
+test("planImport: CSV に無い列は、同じキーの行のシートの値を残す (取込行・手入力の行とも)", () => {
+  const existing = [
+    { values: ["P1", "旧名", 100, new Date(2026, 9, 1), new Date(2027, 2, 31)] },
+    { values: ["P2", "手入力", 200, "2026/11/01", ""] },
+  ];
+  const plan = planImport(INPUT_SHEETS.PJマスタ, parseCsv("PJコード,PJ名,見積費用\nP1,新名,150\nP2,手入力2,\nP3,新規,1"), existing, refs);
+  assert.deepEqual(plan.errors, []);
+  assert.deepEqual(plan.rows, [
+    ["P1", "新名", 150, "2026/10/01", "2027/03/31"],
+    ["P2", "手入力2", "", "2026/11/01", ""],
+    ["P3", "新規", 1, "", ""],
+  ]);
+  assert.ok(plan.warnings.some((w) => w.includes("PJ開始時期") && w.includes("値を残します")));
+});
+
+test("planImport: PJメンバ割当の参加時期は、シートの値 → PJ の時期 の順で決まる", () => {
+  const pjDates = new Map([["TEST", { start: "2026/10/01", end: "2027/03/31" }]]);
+  const existing = [{ values: ["TEST", "12345", new Date(2026, 10, 1), ""] }];
+  const plan = planImport(INPUT_SHEETS.PJメンバ割当, parseCsv("PJコード,メンバID\nTEST,12345\nTEST,54321"), existing, { ...refs, pjDates });
+  assert.deepEqual(plan.rows, [
+    ["TEST", "12345", "2026/11/01", "2027/03/31"],
+    ["TEST", "54321", "2026/10/01", "2027/03/31"],
+  ]);
+});
+
+test("planImport: 休暇予定 (日付のキー・期間の中・区分)", () => {
+  const existing = [{ values: ["12345", new Date(2026, 9, 5), "", "全日", "旧"] }];
+  const plan = planImport(
+    INPUT_SHEETS.休暇予定,
+    parseCsv(
+      "メンバID,休暇開始日,休暇終了日,区分,備考\n" +
+        "12345,2026/10/05,,午前半休,通院\n" + // 既存の行 (Date) と同じキー → 更新
+        "54321,2026/10/20,2026/10/31,,\n" +
+        "54321,2026/11/01,,,\n" + // 期間の外
+        "12345,2026/10/10,,半日,", // 区分が違う
+    ),
+    existing,
+    refs,
+  );
+  assert.equal(plan.updated, 1);
+  assert.ok(plan.errors.some((e) => e.startsWith("4行目") && e.includes("期間") && e.includes("外")));
+  assert.ok(plan.errors.some((e) => e.startsWith("5行目") && e.includes("区分")));
+  const [first] = plan.rows;
+  assert.deepEqual(first, ["12345", "2026/10/05", "", "午前半休", "通院"]);
 });

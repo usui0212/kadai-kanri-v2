@@ -3,8 +3,7 @@
  * - 割り当てたメンバ × PJ × 今の期間から先の期間 の行が無ければ、空の行 (工数は空欄) を足す
  * - 参加時期 (PJ参加開始時期〜PJ参加終了時期) が入っていれば、その期間に重なる期間の行だけを足す
  * - 割当から外れた メンバ × PJ (または参加時期の外の期間) の手入力の行のうち、予定工数・実績工数がどちらも空の行を消す
- * - CSV で取り込んだ行 (取込ID のある行) には触らない
- * - 変更があったときは、手入力の行を メンバID → PJコード → 期間 の順に並べ直す
+ * - 変更があったときは、行を メンバID → PJコード → 期間 の順に並べ直す
  */
 import { INPUT_SHEETS } from "./sheets";
 import { rowComparator } from "./sortRows";
@@ -31,7 +30,7 @@ export type EffortSyncInput = {
   periodLabels: readonly string[];
   /** 行を作る期間のラベル (今の期間から先) */
   targetPeriods: readonly string[];
-  /** メンバ工数入力の行 (入力列の値 [メンバID, PJコード, 期間, 予定工数, 実績工数] と取込ID) */
+  /** メンバ工数入力の行 (入力列の値 [メンバID, PJコード, 期間, 予定工数, 実績工数]) */
   rows: readonly ExistingRow[];
   /** 期間の開始日・終了日 (参加時期との重なりの判定に使う。省略すると参加時期は見ない) */
   periodRanges?: readonly PeriodDef[];
@@ -41,8 +40,8 @@ export type EffortSyncInput = {
 export type EffortSyncPlan = {
   /** 変更があるか (無ければシートに書き込まない) */
   changed: boolean;
-  /** 同期後の手入力の行 (入力列の値。並べ替え済み) */
-  manual: CellValue[][];
+  /** 同期後の行 (入力列の値。並べ替え済み) */
+  rows: CellValue[][];
   /** 足した行の数 */
   added: number;
   /** 消した行の数 */
@@ -96,8 +95,8 @@ export const planEffortSync = ({ assignments, periodLabels, targetPeriods, rows,
   const inAssignment = (memberId: string, pjCd: string, period: string) =>
     assigned.some((a) => a.memberId === memberId && a.pjCd === pjCd && overlaps(a, period));
 
-  /** 値のある手入力の行 */
-  const manualRows = rows.filter(({ importId, values }) => text(importId) === "" && values.some((v) => text(v) !== ""));
+  /** 値のある行 */
+  const valueRows = rows.filter(({ values }) => values.some((v) => text(v) !== ""));
   /**
    * 消す行か (割当から外れた メンバ × PJ で、工数が両方空)。
    * @param values 入力列の値
@@ -107,14 +106,11 @@ export const planEffortSync = ({ assignments, periodLabels, targetPeriods, rows,
     const [memberId, pjCd, period, plan, actual] = values.map(text);
     return memberId !== "" && pjCd !== "" && !inAssignment(memberId, pjCd, period) && plan === "" && actual === "";
   };
-  /** 残す手入力の行 */
-  const kept = manualRows.filter(({ values }) => !isRemovable(values));
+  /** 残す行 */
+  const kept = valueRows.filter(({ values }) => !isRemovable(values));
 
-  /** 残る行 (取り込み行 + 残す手入力の行) のキー */
-  const existingKeys = new Set([
-    ...rows.filter(({ importId }) => text(importId) !== "").map(({ values }) => rowKey(values)),
-    ...kept.map(({ values }) => rowKey(values)),
-  ]);
+  /** 残る行のキー */
+  const existingKeys = new Set(kept.map(({ values }) => rowKey(values)));
   /** 足す行 (同じ割当が 2 行あっても 1 回だけ) */
   const added: CellValue[][] = [];
   assigned.forEach((assignment) =>
@@ -128,12 +124,12 @@ export const planEffortSync = ({ assignments, periodLabels, targetPeriods, rows,
     }),
   );
 
-  /** 同期後の手入力の行 (メンバID → PJコード → 期間 の順。shared/sortRows.ts) */
-  const manual = [...kept.map(({ values }) => values.map((v) => (typeof v === "number" ? v : text(v)))), ...added].sort(
+  /** 同期後の行 (メンバID → PJコード → 期間 の順。shared/sortRows.ts) */
+  const synced = [...kept.map(({ values }) => values.map((v) => (typeof v === "number" ? v : text(v)))), ...added].sort(
     rowComparator(INPUT_SHEETS.メンバ工数入力, periodLabels),
   );
 
   /** 消した行の数 */
-  const removed = manualRows.length - kept.length;
-  return { changed: added.length > 0 || removed > 0, manual, added: added.length, removed };
+  const removed = valueRows.length - kept.length;
+  return { changed: added.length > 0 || removed > 0, rows: synced, added: added.length, removed };
 };

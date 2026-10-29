@@ -12,6 +12,7 @@ export const SEARCH_TARGETS = [
   { sheet: SHEET.PJ, headerRow: 1, firstRow: 2 },
   { sheet: SHEET.ASSIGN, headerRow: 1, firstRow: 2 },
   { sheet: SHEET.EFFORT, headerRow: 1, firstRow: 2 },
+  { sheet: SHEET.VACATION, headerRow: 1, firstRow: 2 },
   { sheet: SHEET.PJ_SUMMARY, headerRow: 1, firstRow: 2 },
   { sheet: SHEET.MEMBER_LOAD, headerRow: 1, firstRow: 3 },
   { sheet: SHEET.SCHEDULE, headerRow: 5, firstRow: 6 },

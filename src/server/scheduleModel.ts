@@ -1,6 +1,7 @@
 /**
  * スケジュール表の中身を組み立てる (シートには触らない純粋な処理)。
- * メンバごとに、担当 PJ の予定・実績の行と、メンバ合計 (予定・実績・稼働率) の行を作る。
+ * メンバごとに、担当 PJ の予定・実績の行と、メンバ合計 (予定・実績・休暇・稼働率) の行を作る。
+ * 稼働率は 予定 ÷ (営業日数 − 休暇日数)。
  */
 import { fromNullable } from "../shared/maybe";
 import { naturalCompare } from "../shared/sheets";
@@ -25,10 +26,12 @@ export type ScheduleInput = {
   assigns: readonly { pjCd: string; memberId: string }[];
   /** メンバ工数入力 (予定・実績は人日) */
   efforts: readonly { memberId: string; pjCd: string; period: string; plan: number; actual: number }[];
+  /** メンバID → 期間の順の休暇日数 (shared/vacation.ts。省略・無いメンバは 0) */
+  vacations?: ReadonlyMap<string, readonly number[]>;
 };
 
 /** スケジュール表の行の種類 (PJ ごとの予定・実績 / メンバ合計の予定・実績 / 稼働率) */
-export type ScheduleRowKind = "plan" | "actual" | "totalPlan" | "totalActual" | "rate";
+export type ScheduleRowKind = "plan" | "actual" | "totalPlan" | "totalActual" | "vacation" | "rate";
 
 /** スケジュール表の 1 行 */
 export type ScheduleRow = {
@@ -52,6 +55,8 @@ export type ScheduleRow = {
   total: number;
   /** 期間ごとの値 (稼働率の行は割合) */
   cells: number[];
+  /** 期間ごとの稼働できる日数 (営業日数 − 休暇日数)。予定合計の行だけ (色分けに使う) */
+  capacity?: number[];
 };
 
 /** マスタに無いメンバ・PJ の名前の代わりに表示する文字列 */
@@ -77,7 +82,7 @@ const round = (n: number) => Math.round(n * 100) / 100;
  * @param input スケジュール表の元データ
  * @returns スケジュール表の行 (メンバマスタの順、マスタに無いメンバは末尾)
  */
-export const buildSchedule = ({ periods, members, pjs, assigns, efforts }: ScheduleInput): ScheduleRow[] => {
+export const buildSchedule = ({ periods, members, pjs, assigns, efforts, vacations = new Map() }: ScheduleInput): ScheduleRow[] => {
   /** PJコード → PJ名 */
   const pjName = new Map(pjs.map(({ code, name }) => [code, name]));
   /** PJコード → PJマスタでの順番 */
@@ -158,28 +163,35 @@ export const buildSchedule = ({ periods, members, pjs, assigns, efforts }: Sched
     const totalPlan = perPeriod(own, ({ plan }) => plan);
     /** 期間ごとの実績工数の合計 */
     const totalActual = perPeriod(own, ({ actual }) => actual);
-    /** 全期間の営業日数 */
-    const bizTotal = sum(periods.map(({ bizDays }) => bizDays));
+    /** 期間ごとの休暇日数 */
+    const vacation = periods.map((_, i) => fromNullable(vacations.get(memberId)).map((days) => days[i] ?? 0).getOrElse(0));
+    /** 期間ごとの稼働できる日数 (営業日数 − 休暇日数。0 未満にはしない) */
+    const capacity = periods.map(({ bizDays }, i) => Math.max(round(bizDays - (vacation[i] ?? 0)), 0));
     /**
-     * 稼働率 (工数 ÷ 営業日数)。
+     * 稼働率 (工数 ÷ 稼働できる日数)。
      * @param days 工数 (人日)
-     * @param biz 営業日数
-     * @returns 稼働率 (営業日数が 0 なら 0)
+     * @param cap 稼働できる日数
+     * @returns 稼働率 (稼働できる日数が 0 なら、工数があれば 9.99 (超過)、無ければ 0)
      */
-    const rateOf = (days: number, biz: number) => (biz > 0 ? round(days / biz) : 0);
+    const rateOf = (days: number, cap: number) => (cap > 0 ? round(days / cap) : days > 0 ? 9.99 : 0);
     /** 合計・稼働率の行に共通の値 */
     const totals = { ...base, pjCd: "", pjName: "合計", unassigned: false };
-    /** 合計 (予定・実績)・稼働率の行 */
+    /** 休暇がある期間があるか (無ければ休暇の行は出さない) */
+    const hasVacation = vacation.some((d) => d > 0);
+    /** 合計 (予定・実績)・休暇・稼働率の行 */
     const summaryRows: ScheduleRow[] = [
-      { ...totals, kind: "totalPlan", label: "予定", total: round(sum(totalPlan)), cells: totalPlan },
+      { ...totals, kind: "totalPlan", label: "予定", total: round(sum(totalPlan)), cells: totalPlan, capacity },
       { ...totals, kind: "totalActual", label: "実績", total: round(sum(totalActual)), cells: totalActual },
+      ...(hasVacation
+        ? [{ ...totals, pjName: "休暇", kind: "vacation" as const, label: "休暇日数", total: round(sum(vacation)), cells: vacation }]
+        : []),
       {
         ...totals,
         pjName: "稼働率",
         kind: "rate",
-        label: "予定÷営業日",
-        total: rateOf(sum(totalPlan), bizTotal),
-        cells: totalPlan.map((days, i) => rateOf(days, fromNullable(periods.slice(i, i + 1).pop()).map(({ bizDays }) => bizDays).getOrElse(0))),
+        label: hasVacation ? "予定÷(営業日−休暇)" : "予定÷営業日",
+        total: rateOf(sum(totalPlan), sum(capacity)),
+        cells: totalPlan.map((days, i) => rateOf(days, capacity[i] ?? 0)),
       },
     ];
 

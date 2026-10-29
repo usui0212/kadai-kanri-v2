@@ -169,3 +169,25 @@ export const readPeriods = (): PeriodWithDays[] =>
       end: Utilities.formatDate(end as Date, tz(), "yyyy-MM-dd"),
       bizDays: Number(bizDays) || 0,
     }));
+
+/**
+ * 設定シートの祝日 (J 列) と会社休日 (M 列)。
+ * @returns 休日 (yyyy-MM-dd) の集合
+ */
+export const readHolidays = (): Set<string> =>
+  new Set(
+    getSheet(SHEET.SETTINGS)
+      .map((sheet) =>
+        sheet.getMaxRows() < 2
+          ? []
+          : [10, 13].flatMap((col) =>
+              sheet
+                .getRange(2, col, sheet.getMaxRows() - 1, 1)
+                .getValues()
+                .map(([v]) => v),
+            ),
+      )
+      .getOrElse([])
+      .filter(isDate)
+      .map((d) => Utilities.formatDate(d, tz(), "yyyy-MM-dd")),
+  );

@@ -1,14 +1,13 @@
 /**
  * PJメンバ割当 → メンバ工数入力 の行の同期 (シートの読み書き)。
  * 計画は shared/effortSync.ts の planEffortSync が立てる。
- * - 取り込み行 (取込ID のある行) の位置と値は変えない。手入力の行の位置だけを書き直す
  * - 参加時期 (PJ参加開始時期〜PJ参加終了時期。空欄なら PJ開始時期〜PJ終了時期) に重なる期間の行だけを作る
  * - 呼ばれるタイミング: PJメンバ割当・PJマスタの時期の編集 (onEdit)・CSV 取り込み・期間の追加・メニュー / ボタン
  */
 import { planEffortSync, type EffortSyncPlan } from "../shared/effortSync";
 import { SHEET } from "./layout";
 import { readPeriods } from "./periods";
-import { readSheetRows, writeRowsAt } from "./rows";
+import { readSheetRows, rewriteRows } from "./rows";
 import { readAssignments } from "./assignDates";
 import { getSheet, ss } from "./sheet";
 
@@ -39,9 +38,7 @@ export const syncEffortRowsUnlocked = (): EffortSyncResult =>
       });
       if (!plan.changed) return NO_CHANGE;
 
-      /** 手入力の行を置ける位置 (取込ID の無い行。空行も含む) */
-      const positions = rows.filter(({ importId }) => importId === "").map(({ row }) => row);
-      writeRowsAt(sheet, SHEET.EFFORT, positions, lastUsed, plan.manual.map((values) => ({ values, meta: [] })));
+      rewriteRows(sheet, SHEET.EFFORT, lastUsed, plan.rows);
       return { added: plan.added, removed: plan.removed };
     })
     .getOrElse(NO_CHANGE);

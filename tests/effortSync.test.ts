@@ -5,7 +5,7 @@ import { planEffortSync } from "../src/shared/effortSync";
 const periodLabels = ["2026年10月前半", "2026年10月後半", "2026年11月前半"];
 const targetPeriods = ["2026年10月後半", "2026年11月前半"];
 
-test("割当に対して、今の期間から先の行を足す (既にある行・取り込み行は足さない)", () => {
+test("割当に対して、今の期間から先の行を足す (既にある行は足さない)", () => {
   const plan = planEffortSync({
     assignments: [
       { pjCd: "PJ001", memberId: "M001" },
@@ -16,17 +16,18 @@ test("割当に対して、今の期間から先の行を足す (既にある行
     periodLabels,
     targetPeriods,
     rows: [
-      { values: ["M001", "PJ001", "2026年10月後半", 5, ""], importId: "" },
-      { values: ["M002", "PJ002", "2026年11月前半", 3, ""], importId: "20261026-000000-0001" },
+      { values: ["M001", "PJ001", "2026年10月後半", 5, ""] },
+      { values: ["M002", "PJ002", "2026年11月前半", 3, ""] },
     ],
   });
   assert.equal(plan.changed, true);
   assert.equal(plan.added, 2);
   assert.equal(plan.removed, 0);
-  assert.deepEqual(plan.manual, [
+  assert.deepEqual(plan.rows, [
     ["M001", "PJ001", "2026年10月後半", 5, ""],
     ["M001", "PJ001", "2026年11月前半", "", ""],
     ["M002", "PJ002", "2026年10月後半", "", ""],
+    ["M002", "PJ002", "2026年11月前半", 3, ""],
   ]);
 });
 
@@ -36,16 +37,16 @@ test("割当から外れた行は、工数が空なら消し、入っていれ�
     periodLabels,
     targetPeriods: ["2026年11月前半"],
     rows: [
-      { values: ["M001", "PJ001", "2026年11月前半", "", ""], importId: "" },
-      { values: ["M009", "PJ001", "2026年11月前半", "", ""], importId: "" }, // 消す
-      { values: ["M009", "PJ001", "2026年10月前半", 2, ""], importId: "" }, // 残す (工数あり)
-      { values: ["M009", "PJ002", "2026年11月前半", "", ""], importId: "x" }, // 取り込み行は触らない
-      { values: ["", "", "", "", ""], importId: "" }, // 空行は数えない
+      { values: ["M001", "PJ001", "2026年11月前半", "", ""] },
+      { values: ["M009", "PJ001", "2026年11月前半", "", ""] }, // 消す
+      { values: ["M009", "PJ001", "2026年10月前半", 2, ""] }, // 残す (工数あり)
+      { values: ["M009", "PJ002", "2026年11月前半", "", ""] }, // 割当なし・工数なし → 消す
+      { values: ["", "", "", "", ""] }, // 空行は数えない
     ],
   });
-  assert.equal(plan.removed, 1);
+  assert.equal(plan.removed, 2);
   assert.equal(plan.added, 0);
-  assert.deepEqual(plan.manual, [
+  assert.deepEqual(plan.rows, [
     ["M001", "PJ001", "2026年11月前半", "", ""],
     ["M009", "PJ001", "2026年10月前半", 2, ""],
   ]);
@@ -56,7 +57,7 @@ test("変更が無ければ changed は false (並べ替えもしない)", () =>
     assignments: [{ pjCd: "PJ001", memberId: "M001" }],
     periodLabels,
     targetPeriods: ["2026年11月前半"],
-    rows: [{ values: ["M001", "PJ001", "2026年11月前半", 1, 1], importId: "" }],
+    rows: [{ values: ["M001", "PJ001", "2026年11月前半", 1, 1] }],
   });
   assert.equal(plan.changed, false);
 });
@@ -73,7 +74,7 @@ test("並び順はメンバID・PJコードの自然順、期間は設定シー�
     rows: [],
   });
   assert.deepEqual(
-    plan.manual.map((r) => r.slice(0, 3).join(" ")),
+    plan.rows.map((r) => r.slice(0, 3).join(" ")),
     [
       "M2 PJ2 2026年10月後半",
       "M2 PJ2 2026年11月前半",
@@ -101,13 +102,13 @@ test("参加時期に重なる期間の行だけを足し、参加時期の外�
     targetPeriods: periodLabels,
     periodRanges,
     rows: [
-      { values: ["M001", "PJ001", "2026年10月前半", "", ""], importId: "" }, // 参加前・空 → 消す
-      { values: ["M001", "PJ002", "2026年11月前半", 1, ""], importId: "" }, // 参加後だが工数あり → 残す
+      { values: ["M001", "PJ001", "2026年10月前半", "", ""] }, // 参加前・空 → 消す
+      { values: ["M001", "PJ002", "2026年11月前半", 1, ""] }, // 参加後だが工数あり → 残す
     ],
   });
   assert.equal(plan.removed, 1);
   assert.deepEqual(
-    plan.manual.map((r) => r.slice(0, 4).join(" ")),
+    plan.rows.map((r) => r.slice(0, 4).join(" ")),
     [
       "M001 PJ001 2026年10月後半 ",
       "M001 PJ001 2026年11月前半 ",

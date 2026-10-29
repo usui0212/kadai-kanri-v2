@@ -26,6 +26,8 @@ export type InputColumn = {
   defaultFromPj?: "start" | "end";
   /** 終了日の列なら、対になる開始日の列の key (開始日 ≦ 終了日 をチェックする) */
   endOf?: string;
+  /** 日付の列で、設定シートの期間 (最初の期間の開始日〜最後の期間の終了日) の中だけを許す */
+  withinPeriods?: boolean;
   /** 見出しセルに付けるメモ */
   note?: string;
   /** 列幅 (ピクセル) */
@@ -33,7 +35,7 @@ export type InputColumn = {
 };
 
 /** 入力シート (手入力・CSV 取り込みの対象) の名前一覧 */
-export const INPUT_SHEET_NAMES = ["メンバマスタ", "PJマスタ", "PJメンバ割当", "メンバ工数入力"] as const;
+export const INPUT_SHEET_NAMES = ["メンバマスタ", "PJマスタ", "PJメンバ割当", "メンバ工数入力", "休暇予定"] as const;
 /** 入力シートの名前 */
 export type InputSheetName = (typeof INPUT_SHEET_NAMES)[number];
 
@@ -55,18 +57,28 @@ export type PeriodDef = {
   end: string;
 };
 
+/**
+ * CSV の取り込み方。
+ * merge: CSV の行を追加・更新する (CSV に無い行は残す) / replace: シートを CSV の内容にする (CSV に無い行は消す)
+ */
+export type ImportMode = "merge" | "replace";
+
 /** CSV 取り込み前の確認結果 */
 export type ImportPreview = {
   /** 取り込み先のシート */
   target: InputSheetName;
   /** CSV のデータ行数 */
   total: number;
-  /** 手入力の行のうち、CSV の行で置き換わる件数 (同じキー) */
-  replacedManual: number;
-  /** 前回の取り込み行のうち、今回の CSV に無いため消える件数 */
-  removedImported: number;
-  /** 取り込み後も残る手入力の行数 */
-  keptManual: number;
+  /** 取り込み方 */
+  mode: ImportMode;
+  /** シートにある行のうち、CSV の行で置き換わる件数 (同じキー) */
+  updated: number;
+  /** CSV の行のうち、シートに無いキーの (新しく足す) 件数 */
+  added: number;
+  /** シートにある行のうち、CSV に無いため消える件数 (全件置き換えのときだけ) */
+  removed: number;
+  /** 取り込み後もそのまま残るシートの行数 */
+  kept: number;
   /** 取り込めない理由 (1 件でもあれば取り込まない) */
   errors: string[];
   /** 取り込めるが確認してほしいこと (マスタ未登録など) */

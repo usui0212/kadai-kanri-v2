@@ -6,7 +6,8 @@
  */
 import { fromNullable } from "../shared/maybe";
 import { COLOR, SHEET } from "./layout";
-import { readPeriods } from "./periods";
+import { readHolidays, readPeriods } from "./periods";
+import { vacationDaysByMember } from "../shared/vacation";
 import { buildSchedule, splitPeriodLabel, type ScheduleRow } from "./scheduleModel";
 import { ensureSheet, getDataRows, ss, str } from "./sheet";
 
@@ -46,6 +47,16 @@ const num = (v: unknown): number => {
 };
 
 /**
+ * 日付のセルの値を yyyy-MM-dd にする。
+ * @param v セルの値
+ * @returns yyyy-MM-dd (日付でなければ空文字)
+ */
+const ymd = (v: unknown): string =>
+  Object.prototype.toString.call(v) === "[object Date]"
+    ? Utilities.formatDate(v as Date, ss().getSpreadsheetTimeZone(), "yyyy-MM-dd")
+    : "";
+
+/**
  * スケジュール表の元データを各シートから読み込む (キーが空の行は除く)。
  * @returns 期間・メンバ・PJ・割当・工数
  */
@@ -74,7 +85,17 @@ const readInput = () => {
       actual: num(actual),
     }))
     .filter(({ memberId, pjCd }) => memberId !== "" && pjCd !== "");
-  return { periods, members, pjs, assigns, efforts };
+  /** 休暇予定 (メンバ × 期間 の休暇日数にする) */
+  const vacationRows = getDataRows(SHEET.VACATION, 4)
+    .map(([memberId, start, end, kind]) => ({
+      memberId: str(memberId).trim(),
+      start: ymd(start),
+      end: ymd(end),
+      kind: str(kind).trim(),
+    }))
+    .filter(({ memberId, start }) => memberId !== "" && start !== "");
+  const vacations = vacationDaysByMember(vacationRows, periods, readHolidays());
+  return { periods, members, pjs, assigns, efforts, vacations };
 };
 
 /**
@@ -82,7 +103,8 @@ const readInput = () => {
  * @param row スケジュール表の行
  * @returns 合計・稼働率の行なら true
  */
-const isTotal = ({ kind }: ScheduleRow) => kind === "totalPlan" || kind === "totalActual" || kind === "rate";
+const isTotal = ({ kind }: ScheduleRow) =>
+  kind === "totalPlan" || kind === "totalActual" || kind === "vacation" || kind === "rate";
 
 /**
  * 行の背景色。
@@ -96,13 +118,13 @@ const rowBackground = (row: ScheduleRow): string =>
  * 期間のセルの背景 (メンバの予定合計・稼働率が営業日数を超えたら赤、ちょうどなら黄)。
  * @param row スケジュール表の行
  * @param value セルの値 (工数または稼働率)
- * @param bizDays その期間の営業日数
+ * @param bizDays その期間の稼働できる日数 (営業日数 − 休暇日数)
  * @returns 背景色
  */
 const cellBackground = (row: ScheduleRow, value: number, bizDays: number): string => {
   /** 行の背景色 (超過・ちょうどでないときに使う) */
   const base = rowBackground(row);
-  if (row.kind === "totalPlan" && bizDays > 0) return value > bizDays ? BG.over : value === bizDays ? BG.full : base;
+  if (row.kind === "totalPlan" && bizDays > 0) return value > bizDays ? BG.over : value > 0 && value === bizDays ? BG.full : base;
   if (row.kind === "rate") return value > 1 ? BG.over : value === 1 ? BG.full : base;
   return base;
 };
@@ -189,7 +211,9 @@ export const buildScheduleSheet = ({ silent }: { silent: boolean } = { silent: f
     /** データ行の背景色 */
     const backgrounds = rows.map((row) => [
       ...Array<string>(FIXED_COLS).fill(rowBackground(row)),
-      ...row.cells.map((value, i) => cellBackground(row, value, fromNullable(bizDays.slice(i, i + 1).pop()).getOrElse(0))),
+      ...row.cells.map((value, i) =>
+        cellBackground(row, value, fromNullable((row.capacity ?? bizDays).slice(i, i + 1).pop()).getOrElse(0)),
+      ),
     ]);
     sheet.getRange(HEADER_ROWS + 1, 1, rows.length, width).setBackgrounds(backgrounds);
     sheet
