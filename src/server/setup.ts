@@ -3,7 +3,8 @@
  * 何度実行してもデータは消さない (メンバ稼働状況シートだけは毎回作り直す)。
  */
 import { fromNullable } from "../shared/maybe";
-import { IMPORT_META_LABELS } from "../shared/sheets";
+import { IMPORT_META_LABELS, INPUT_SHEETS } from "../shared/sheets";
+import { fillAssignDates } from "./assignDates";
 import type { InputSheetName } from "../shared/types";
 import { assertCanReprotect, protectImportedRows, syncImportFlags } from "./importGuard";
 import {
@@ -267,6 +268,29 @@ const importedRule = (sheet: Sheet, name: InputSheetName): Rule => {
  * @param sheet 入力シート
  * @param name 入力シートの名前
  */
+/**
+ * 入力列を後から増やしたとき (PJマスタの PJ開始時期など)、既存のシートの入力列の後ろに空の列を差し込む。
+ * 自動計算列・取込ID などの列と、その中のデータを右にずらして、新しい列定義の位置に合わせる。
+ * @param sheet 入力シート
+ * @param name 入力シートの名前
+ */
+const migrateInputColumns = (sheet: Sheet, name: InputSheetName): void => {
+  if (sheet.getLastRow() === 0) return;
+  /** 自動計算列・取込ID などの見出し (入力列でない列) */
+  const shiftable = new Set(inputSheetColumns(name).filter(({ kind }) => kind !== "input").map(({ label }) => label));
+  INPUT_SHEETS[name].inputs.forEach(({ label }, i) => {
+    /** 1 行目の見出し */
+    const [headers = []] = sheet.getRange(1, 1, 1, sheet.getMaxColumns()).getValues();
+    const labels = headers.map((h) => str(h));
+    /** この列の見出しがすでにあるか */
+    if (labels.includes(label)) return;
+    /** この位置の見出し (自動計算列・取込ID などがあるときだけ差し込む。見出しを書き換えた列などは触らない) */
+    const current = fromNullable(labels.slice(i, i + 1).pop()).getOrElse("");
+    if (!shiftable.has(current)) return;
+    sheet.insertColumnsBefore(i + 1, 1);
+  });
+};
+
 const migrateMetaColumns = (sheet: Sheet, name: InputSheetName): void => {
   if (sheet.getLastRow() === 0) return;
   /** 1 行目の見出し */
@@ -286,6 +310,7 @@ const migrateMetaColumns = (sheet: Sheet, name: InputSheetName): void => {
 const setupInputSheet = (name: InputSheetName, configure: (sheet: Sheet) => Rule[]): void => {
   const sheet = sheetOf(name);
   assertCanReprotect(name);
+  migrateInputColumns(sheet, name);
   migrateMetaColumns(sheet, name);
   /** 入力シートの全列 */
   const columns = inputSheetColumns(name);
@@ -330,20 +355,66 @@ const setupMember = () =>
     ];
   });
 
-/** 「PJマスタ」シート: PJコードの重複禁止・見積費用のチェック */
+/**
+ * 開始日・終了日の 2 列に、日付だけを許す入力規則を付ける (終了日は開始日より前にできない)。
+ * (requireDate は、スクリプトが空欄を書き込んだセルも違反として例外にするため、数式で判定する)
+ * @param sheet 入力シート
+ * @param startCol 開始日の列番号 (1 始まり)
+ * @param what 何の時期か (ヘルプに表示)
+ */
+const setDateRangeValidation = (sheet: Sheet, startCol: number, what: string): void => {
+  /** 開始日・終了日の 2 行目のセル */
+  const [start, end] = [startCol, startCol + 1].map((col) => `${colLetter(col)}2`);
+  columnBody(sheet, startCol).setDataValidation(
+    SpreadsheetApp.newDataValidation()
+      .requireFormulaSatisfied(`=OR(${start}="",ISNUMBER(${start}))`)
+      .setAllowInvalid(false)
+      .setHelpText(`${what}の開始日を日付 (例: 2026/10/01) で入力してください`)
+      .build(),
+  );
+  columnBody(sheet, startCol + 1).setDataValidation(
+    SpreadsheetApp.newDataValidation()
+      .requireFormulaSatisfied(`=OR(${end}="",AND(ISNUMBER(${end}),OR(NOT(ISNUMBER(${start})),${end}>=${start})))`)
+      .setAllowInvalid(false)
+      .setHelpText(`${what}の終了日を日付で入力してください (開始日より前にはできません)`)
+      .build(),
+  );
+};
+
+/**
+ * 入力シートの列番号 (1 始まり) を、列の key で探す。
+ * @param name 入力シートの名前
+ * @param key 列の key
+ * @returns 列番号
+ */
+const inputCol = (name: InputSheetName, key: string): number =>
+  INPUT_SHEETS[name].inputs.findIndex((c) => c.key === key) + 1;
+
+/** 「PJマスタ」シート: PJコードの重複禁止・見積費用のチェック・PJ開始時期 ≦ PJ終了時期 */
 const setupPj = () =>
   setupInputSheet(SHEET.PJ, (sheet) => {
     columnBody(sheet, 1).setDataValidation(uniqueKey("PJコード"));
     columnBody(sheet, 3).setDataValidation(nonNegative(3, "0 以上の数値を入力してください"));
-    return [formulaRule(sheet.getRange("A2:C"), '=AND($A2<>"",COUNTIF($A:$A,$A2)>1)', COLOR.ERROR)];
+    setDateRangeValidation(sheet, inputCol(SHEET.PJ, "pjStart"), "PJ");
+    /** 最後の入力列 (PJ終了時期) の列記号 */
+    const lastInput = colLetter(INPUT_SHEETS.PJマスタ.inputs.length);
+    return [formulaRule(sheet.getRange(`A2:${lastInput}`), '=AND($A2<>"",COUNTIF($A:$A,$A2)>1)', COLOR.ERROR)];
   });
 
-/** 「PJメンバ割当」シート: PJコード・メンバIDのプルダウン、重複を赤 */
+/** 「PJメンバ割当」シート: PJコード・メンバIDのプルダウン、参加時期の日付チェック、重複・期間エラーを赤、PJ期間外を黄 */
 const setupAssign = () =>
   setupInputSheet(SHEET.ASSIGN, (sheet) => {
     columnBody(sheet, 1).setDataValidation(dropdown(pjCodes(), "PJマスタにある PJコードを選んでください"));
     columnBody(sheet, 2).setDataValidation(dropdown(memberIds(), "メンバマスタにあるメンバIDを選んでください"));
-    return [formulaRule(sheet.getRange("A2:E"), '=$E2="重複"', COLOR.ERROR)];
+    setDateRangeValidation(sheet, inputCol(SHEET.ASSIGN, "joinStart"), "PJ参加");
+    /** チェック列 (取込ID の左) の列記号 */
+    const check = colLetter(importIdCol(SHEET.ASSIGN) - 1);
+    /** 条件付き書式の適用範囲 (A 列〜チェック列) */
+    const body = sheet.getRange(`A2:${check}`);
+    return [
+      formulaRule(body, `=OR($${check}2="重複",$${check}2="期間エラー")`, COLOR.ERROR),
+      formulaRule(body, `=$${check}2="PJ期間外"`, COLOR.WARN),
+    ];
   });
 
 /** 「メンバ工数入力」シート: メンバID・PJコード・期間のプルダウン、工数のチェック、重複を赤・未割当を黄 */
@@ -488,6 +559,8 @@ export const setupAll = (): void => {
   setupMember();
   setupPj();
   setupAssign();
+  // 空欄の参加時期に PJ開始時期・PJ終了時期を入れる (手入力の行だけ)
+  fillAssignDates();
   setupEffort();
   setupPjSummary();
   setupMemberLoad();

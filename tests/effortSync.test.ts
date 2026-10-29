@@ -84,3 +84,38 @@ test("並び順はメンバID・PJコードの自然順、期間は設定シー�
     ],
   );
 });
+
+test("参加時期に重なる期間の行だけを足し、参加時期の外の空の行は消す", () => {
+  const periodRanges = [
+    { label: "2026年10月前半", start: "2026-10-01", end: "2026-10-15" },
+    { label: "2026年10月後半", start: "2026-10-16", end: "2026-10-31" },
+    { label: "2026年11月前半", start: "2026-11-01", end: "2026-11-15" },
+  ];
+  const plan = planEffortSync({
+    assignments: [
+      { pjCd: "PJ001", memberId: "M001", start: "2026-10-20", end: "2026-11-30" }, // 10月後半から
+      { pjCd: "PJ002", memberId: "M001", start: "", end: "2026-10-10" }, // 10月前半まで
+      { pjCd: "PJ003", memberId: "M001" }, // 時期なし → 全期間
+    ],
+    periodLabels,
+    targetPeriods: periodLabels,
+    periodRanges,
+    rows: [
+      { values: ["M001", "PJ001", "2026年10月前半", "", ""], importId: "" }, // 参加前・空 → 消す
+      { values: ["M001", "PJ002", "2026年11月前半", 1, ""], importId: "" }, // 参加後だが工数あり → 残す
+    ],
+  });
+  assert.equal(plan.removed, 1);
+  assert.deepEqual(
+    plan.manual.map((r) => r.slice(0, 4).join(" ")),
+    [
+      "M001 PJ001 2026年10月後半 ",
+      "M001 PJ001 2026年11月前半 ",
+      "M001 PJ002 2026年10月前半 ",
+      "M001 PJ002 2026年11月前半 1",
+      "M001 PJ003 2026年10月前半 ",
+      "M001 PJ003 2026年10月後半 ",
+      "M001 PJ003 2026年11月前半 ",
+    ],
+  );
+});

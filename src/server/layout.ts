@@ -63,6 +63,7 @@ export const NUMBER_FORMATS: Record<ColumnType, string> = {
   text: "@",
   amount: "#,##0",
   days: "#,##0.0#",
+  date: "yyyy/mm/dd",
 };
 
 /** 列の種類 (input: 入力列 / auto: 自動計算列 / meta: 取込ID・取込日時) */
@@ -148,11 +149,23 @@ const AUTO_COLUMNS: Record<InputSheetName, SheetColumn[]> = {
   PJメンバ割当: [
     lookup("PJ名", "A", SHEET.PJ, 2, 200),
     lookup("名前", "B", SHEET.MEMBER, 2, 140),
-    auto(
-      "チェック",
-      80,
-      '={"チェック";ARRAYFORMULA(IF((A2:A="")*(B2:B=""),"",IF(COUNTIFS(A2:A,A2:A,B2:B,B2:B)>1,"重複","OK")))}',
-    ),
+    {
+      ...auto(
+        "チェック",
+        90,
+        // 重複 (赤) → 参加開始 > 参加終了 (赤) → PJ の期間の外 (黄) → OK
+        `={"チェック";MAP(A2:A,B2:B,C2:C,D2:D,LAMBDA(p,m,s,e,IF(AND(p="",m=""),"",` +
+          `IF(COUNTIFS(A2:A,p,B2:B,m)>1,"重複",` +
+          `IF(AND(ISNUMBER(s),ISNUMBER(e),s>e),"期間エラー",` +
+          `LET(ps,IFERROR(VLOOKUP(p,${ref(SHEET.PJ, "A:E")},4,FALSE),""),pe,IFERROR(VLOOKUP(p,${ref(SHEET.PJ, "A:E")},5,FALSE),""),` +
+          `IF(OR(AND(ISNUMBER(s),ISNUMBER(ps),s<ps),AND(ISNUMBER(e),ISNUMBER(pe),e>pe)),"PJ期間外","OK")))))))}`,
+      ),
+      note:
+        "重複: 同じ PJコード・メンバID の行が 2 行以上 (赤)\n" +
+        "期間エラー: PJ参加開始時期が PJ参加終了時期より後 (赤)\n" +
+        "PJ期間外: 参加時期が PJマスタの PJ開始時期〜PJ終了時期の外 (黄)\n" +
+        "自動計算の列です。入力しないでください。",
+    },
   ],
   メンバ工数入力: [
     // 工数を入力するときに見えるよう、入力列のすぐ右に置く
@@ -284,12 +297,25 @@ const ratio = (label: string, numerCol: string) =>
     "0.0%",
   );
 
-/** PJ集計シートの列 (A〜D 列は PJマスタを FILTER で写して PJコード順に SORT し、その右に集計列を置く) */
+/**
+ * PJマスタの列番号 (1 始まり) を、見出しで探す。
+ * @param label 見出し (入力列または自動計算列)
+ * @returns 列番号
+ * @throws 見つからない場合
+ */
+const pjColumn = (label: string): number => {
+  const col = inputSheetColumns("PJマスタ").findIndex((c) => c.label === label) + 1;
+  if (col < 1) throw new Error(`PJマスタに「${label}」列がありません`);
+  return col;
+};
+
+/** PJ集計シートの列 (A〜D 列は PJマスタの PJコード・PJ名・見積費用・見積工数を FILTER で写して PJコード順に SORT し、その右に集計列を置く) */
 export const PJ_SUMMARY_COLUMNS: SheetColumn[] = [
   auto(
     "PJコード",
     100,
-    `={"PJコード","PJ名","見積費用","見積工数";IFERROR(SORT(FILTER(${ref(SHEET.PJ, "A2:D")},${ref(SHEET.PJ, "A2:A")}<>""),1,TRUE),{"","","",""})}`,
+    `={"PJコード","PJ名","見積費用","見積工数";IFERROR(SORT(CHOOSECOLS(FILTER(${ref(SHEET.PJ, `A2:${colLetter(pjColumn("見積工数"))}`)},${ref(SHEET.PJ, "A2:A")}<>""),` +
+      `${["PJコード", "PJ名", "見積費用", "見積工数"].map(pjColumn).join(",")}),1,TRUE),{"","","",""})}`,
   ),
   { label: "PJ名", kind: "auto", width: 200, spill: true },
   { label: "見積費用", kind: "auto", width: 110, format: "#,##0", spill: true },

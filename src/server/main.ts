@@ -6,7 +6,9 @@
 import type { ServerApi } from "../shared/api";
 import { getInputSheet } from "../shared/sheets";
 import type { InputSheetName } from "../shared/types";
+import { JOIN_START_COL, PJ_END_COL, fillAssignDates } from "./assignDates";
 import { importCsv, previewImport } from "./csvImport";
+import { fromNullable } from "../shared/maybe";
 import { openApp, openSidebar } from "./dialogs";
 import { syncEffortRows, syncMessage } from "./effortSync";
 import { guardImportedRows } from "./importGuard";
@@ -42,18 +44,63 @@ export const onOpen = () => {
  */
 export const onEdit = (e: GoogleAppsScript.Events.SheetsOnEdit) => {
   guardImportedRows(e);
+  fillDatesAfterEdit(e);
   syncAfterAssignEdit(e);
 };
 
 /**
- * PJメンバ割当の PJコード・メンバID を編集したら、メンバ工数入力の行を作り直す。
+ * 編集した範囲が、シートの指定の列にかかっているか。
+ * @param e 編集イベント
+ * @param sheetName シート名
+ * @param fromCol 最初の列 (1 始まり)
+ * @param toCol 最後の列 (1 始まり)
+ * @returns データ行 (2 行目以降) のその列を編集したなら true
+ */
+const touches = (e: GoogleAppsScript.Events.SheetsOnEdit, sheetName: string, fromCol: number, toCol: number): boolean => {
+  const { range } = e;
+  return (
+    range.getSheet().getName() === sheetName &&
+    range.getLastRow() >= 2 &&
+    range.getColumn() <= toCol &&
+    range.getLastColumn() >= fromCol
+  );
+};
+
+/**
+ * PJメンバ割当・PJマスタを編集したら、PJメンバ割当の空欄の参加時期に PJ開始時期・PJ終了時期を入れる。
+ * PJコードを別の PJ に変えた行は、参加時期が前の PJ の時期のままなら新しい PJ の時期に入れ替える。
+ * @param e 編集イベント
+ */
+const fillDatesAfterEdit = (e: GoogleAppsScript.Events.SheetsOnEdit) => {
+  const onAssign = touches(e, SHEET.ASSIGN, 1, JOIN_START_COL + 1);
+  const onPj = touches(e, SHEET.PJ, 1, PJ_END_COL);
+  if (!onAssign && !onPj) return;
+  try {
+    const { range } = e;
+    /** PJコードのセルを 1 つだけ変えたときの、変える前の PJコード */
+    const replaced = new Map<number, string>(
+      onAssign && range.getNumRows() === 1 && range.getNumColumns() === 1 && range.getColumn() === 1
+        ? [[range.getRow(), String(fromNullable(e.oldValue).getOrElse("")).trim()]]
+        : [],
+    );
+    const filled = fillAssignDates(replaced);
+    if (onPj && filled > 0) {
+      ss().toast(`PJメンバ割当の ${filled} 行に、PJ開始時期・PJ終了時期を入れました。`, "課題管理表V2", 5);
+      const message = syncMessage(syncEffortRows());
+      if (message !== "") ss().toast(message, "課題管理表V2", 5);
+    }
+  } catch (err) {
+    ss().toast(`参加時期を入れられませんでした: ${String(err)}`, "課題管理表V2", 10);
+  }
+};
+
+/**
+ * PJメンバ割当の PJコード・メンバID・参加時期を編集したら、メンバ工数入力の行を作り直す。
  * (行の削除は onEdit で検知できないため、メニュー / ボタンの「工数入力の行を作成」を使う)
  * @param e 編集イベント
  */
 const syncAfterAssignEdit = (e: GoogleAppsScript.Events.SheetsOnEdit) => {
-  const { range } = e;
-  if (range.getSheet().getName() !== SHEET.ASSIGN) return;
-  if (range.getColumn() > 2 || range.getLastRow() < 2) return;
+  if (!touches(e, SHEET.ASSIGN, 1, JOIN_START_COL + 1)) return;
   try {
     const message = syncMessage(syncEffortRows());
     if (message !== "") ss().toast(message, "課題管理表V2", 5);

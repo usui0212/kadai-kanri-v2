@@ -12,7 +12,7 @@
  * 制限: 行の削除・並べ替えは onEdit で検知できないため元に戻せない (再取り込みで元に戻る)。
  */
 import { fromNullable, fromString, type Maybe } from "../shared/maybe";
-import { INPUT_SHEETS, isInputSheetName } from "../shared/sheets";
+import { IMPORT_META_LABELS, INPUT_SHEETS, isInputSheetName } from "../shared/sheets";
 import type { InputSheetName } from "../shared/types";
 import type { CellValue } from "../shared/importPlan";
 import { IMPORT_META_COLUMN_COUNT, NAMED, SHEET, importFlagCol, importIdCol } from "./layout";
@@ -327,6 +327,8 @@ export const guardImportedRows = (event: EditEvent): void => {
   /** 入力列の数 */
   const width = INPUT_SHEETS[name].inputs.length;
   const idCol = importIdCol(name);
+  // 列構成が変わったあと「初期設定」をまだ実行していない (取込ID の列の位置が違う) ときは何もしない
+  if (idCol > sheet.getMaxColumns() || str(sheet.getRange(1, idCol).getValue()) !== IMPORT_META_LABELS[0]) return;
   /** 入力列を変更したか */
   const touchesInput = range.getColumn() <= width;
   /** 取込ID・取込日時・CSV取込 の列を変更したか */

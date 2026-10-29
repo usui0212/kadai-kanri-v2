@@ -28,6 +28,16 @@ export const INPUT_SHEETS: Record<InputSheetName, InputSheetDef> = {
       { key: "pjCd", label: "PJコード", type: "text", required: true, isKey: true, width: 100, note: "主キー (重複不可)" },
       { key: "pjName", label: "PJ名", type: "text", required: true, width: 200 },
       { key: "estimatedCost", label: "見積費用", type: "amount", required: false, width: 110 },
+      { key: "pjStart", label: "PJ開始時期", type: "date", required: false, width: 100, note: "PJ の開始日 (例: 2026/10/01)" },
+      {
+        key: "pjEnd",
+        label: "PJ終了時期",
+        type: "date",
+        required: false,
+        endOf: "pjStart",
+        width: 100,
+        note: "PJ の終了日 (例: 2027/03/31)。PJ開始時期より前にはできません",
+      },
     ],
   },
   PJメンバ割当: {
@@ -35,6 +45,25 @@ export const INPUT_SHEETS: Record<InputSheetName, InputSheetDef> = {
     inputs: [
       { key: "pjCd", label: "PJコード", type: "text", required: true, isKey: true, ref: "pj", width: 100, note: "PJマスタから選択" },
       { key: "memberId", label: "メンバID", type: "text", required: true, isKey: true, ref: "member", width: 100, note: "メンバマスタから選択" },
+      {
+        key: "joinStart",
+        label: "PJ参加開始時期",
+        type: "date",
+        required: false,
+        defaultFromPj: "start",
+        width: 110,
+        note: "このメンバが PJ に参加する開始日。空欄にすると PJマスタの PJ開始時期が入ります",
+      },
+      {
+        key: "joinEnd",
+        label: "PJ参加終了時期",
+        type: "date",
+        required: false,
+        defaultFromPj: "end",
+        endOf: "joinStart",
+        width: 110,
+        note: "このメンバが PJ から抜ける日。空欄にすると PJマスタの PJ終了時期が入ります",
+      },
     ],
   },
   メンバ工数入力: {

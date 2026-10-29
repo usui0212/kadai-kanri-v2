@@ -1,7 +1,7 @@
 /** クライアント・サーバー共通の型定義 */
 
-/** 入力列の値の型 (text: 文字列 / amount: 金額 / days: 工数 (人日)) */
-export type ColumnType = "text" | "amount" | "days";
+/** 入力列の値の型 (text: 文字列 / amount: 金額 / days: 工数 (人日) / date: 日付) */
+export type ColumnType = "text" | "amount" | "days" | "date";
 
 /** 入力列が参照するマスタ (member: メンバマスタ / pj: PJマスタ / period: 設定シートの期間) */
 export type RefKind = "member" | "pj" | "period";
@@ -22,6 +22,10 @@ export type InputColumn = {
   ref?: RefKind;
   /** 選択肢 (属性など) */
   choices?: readonly string[];
+  /** 空欄のとき、行の PJコードの PJマスタの値 (PJ開始時期・PJ終了時期) を入れる */
+  defaultFromPj?: "start" | "end";
+  /** 終了日の列なら、対になる開始日の列の key (開始日 ≦ 終了日 をチェックする) */
+  endOf?: string;
   /** 見出しセルに付けるメモ */
   note?: string;
   /** 列幅 (ピクセル) */

@@ -5,6 +5,7 @@
  * - 手入力の行は残す。ただし CSV に同じキーの行があれば、CSV の行で置き換える
  * - フラグの立った行は importGuard.ts の仕組みで手で変更できなくなる
  */
+import { fillAssignDates, readPjDates } from "./assignDates";
 import { parseCsv } from "../shared/csv";
 import { planImport, type CellValue, type ExistingRow, type ImportPlan } from "../shared/importPlan";
 import { sortedOrder } from "../shared/sortRows";
@@ -83,6 +84,8 @@ const makePlan = (csvText: string, target: InputSheetName): { def: InputSheetDef
     members: keySet(SHEET.MEMBER),
     pjs: keySet(SHEET.PJ),
     periods: readPeriods(),
+    // PJメンバ割当の参加時期が空欄なら、PJマスタの PJ開始時期・PJ終了時期を入れる
+    pjDates: readPjDates(),
   });
   return { def, plan, existing };
 };
@@ -184,8 +187,10 @@ export const importCsv = (csvText: string, target: InputSheetName): string => {
     /** 取込担当者のうち、保護の編集者に追加できなかったメールアドレス */
     const invalidEditors = protectImportedRows(def.name);
 
-    /** スケジュール表・メンバ工数入力に関係するシートか */
-    const affectsEffort = def.name === SHEET.ASSIGN || def.name === SHEET.EFFORT;
+    // PJマスタを取り込んだら、PJメンバ割当の空欄の参加時期に PJ開始時期・PJ終了時期を入れる
+    const filledDates = def.name === SHEET.PJ ? fillAssignDates() : 0;
+    /** スケジュール表・メンバ工数入力に関係するシートか (PJ の時期で参加時期が変わった場合を含む) */
+    const affectsEffort = def.name === SHEET.ASSIGN || def.name === SHEET.EFFORT || filledDates > 0;
     // PJメンバ割当に合わせてメンバ工数入力の行を作り直す (取り込み行には触らない。ロックは取得済み)
     const synced = affectsEffort ? syncMessage(syncEffortRowsUnlocked()) : "";
     // スケジュール表に関係するシートなら作り直す
@@ -196,6 +201,7 @@ export const importCsv = (csvText: string, target: InputSheetName): string => {
       `「${def.name}」に ${imported.length} 件を取り込みました。`,
       plan.replacedManual > 0 ? `手入力の行のうち ${plan.replacedManual} 件を CSV の内容で置き換えました。` : "",
       plan.removedImported > 0 ? `前回取り込んだ行のうち ${plan.removedImported} 件は今回の CSV に無いため削除しました。` : "",
+      filledDates > 0 ? `PJメンバ割当の ${filledDates} 行に、空欄だった参加時期 (PJ開始時期・PJ終了時期) を入れました。` : "",
       synced,
       invalidEditors.length > 0
         ? `設定シートの「取込担当者」のうち ${invalidEditors.join(", ")} は保護の編集者に追加できませんでした。メールアドレスを確認してください。`

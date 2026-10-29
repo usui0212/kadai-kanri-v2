@@ -2,13 +2,15 @@
  * PJメンバ割当 → メンバ工数入力 の行の同期 (シートの読み書き)。
  * 計画は shared/effortSync.ts の planEffortSync が立てる。
  * - 取り込み行 (取込ID のある行) の位置と値は変えない。手入力の行の位置だけを書き直す
- * - 呼ばれるタイミング: PJメンバ割当の編集 (onEdit)・CSV 取り込み・期間の追加・メニュー / ボタン
+ * - 参加時期 (PJ参加開始時期〜PJ参加終了時期。空欄なら PJ開始時期〜PJ終了時期) に重なる期間の行だけを作る
+ * - 呼ばれるタイミング: PJメンバ割当・PJマスタの時期の編集 (onEdit)・CSV 取り込み・期間の追加・メニュー / ボタン
  */
 import { planEffortSync, type EffortSyncPlan } from "../shared/effortSync";
 import { SHEET } from "./layout";
 import { readPeriods } from "./periods";
 import { readSheetRows, writeRowsAt } from "./rows";
-import { getDataRows, getSheet, ss, str } from "./sheet";
+import { readAssignments } from "./assignDates";
+import { getSheet, ss } from "./sheet";
 
 /** 同期の結果 */
 export type EffortSyncResult = Pick<EffortSyncPlan, "added" | "removed">;
@@ -28,8 +30,10 @@ export const syncEffortRowsUnlocked = (): EffortSyncResult =>
       const today = Utilities.formatDate(new Date(), ss().getSpreadsheetTimeZone(), "yyyy-MM-dd");
       const periods = readPeriods();
       const plan = planEffortSync({
-        assignments: getDataRows(SHEET.ASSIGN, 2).map(([pjCd, memberId]) => ({ pjCd: str(pjCd), memberId: str(memberId) })),
+        // 参加時期が空欄なら PJマスタの PJ開始時期・PJ終了時期を使う
+        assignments: readAssignments(),
         periodLabels: periods.map(({ label }) => label),
+        periodRanges: periods,
         targetPeriods: periods.filter(({ end }) => end >= today).map(({ label }) => label),
         rows,
       });

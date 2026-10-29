@@ -1,7 +1,8 @@
 /**
  * CSV 取り込みの計画を立てる (シートには触らない純粋な処理)。
  * - CSV の列は見出し名で対応づける (列の順番は自由。知らない列は無視)
- * - 値をシートの列の型に変換し、必須・選択肢・数値・期間をチェックする
+ * - 値をシートの列の型に変換し、必須・選択肢・数値・日付・期間をチェックする
+ * - PJメンバ割当の参加時期が空欄なら PJマスタの PJ開始時期・PJ終了時期を入れる
  * - 既存の行と主キーで突き合わせ、置き換わる行・消える行を数える
  */
 import { fromNullable, fromPredicate, fromString, none, some, type Maybe } from "./maybe";
@@ -27,6 +28,16 @@ export type ImportRefs = {
   pjs: ReadonlySet<string>;
   /** 設定シートの期間 */
   periods: readonly PeriodDef[];
+  /** PJマスタの PJ開始時期・PJ終了時期 (PJコード → yyyy/MM/dd。空欄は空文字)。PJメンバ割当の空欄の既定値に使う */
+  pjDates?: ReadonlyMap<string, PjDates>;
+};
+
+/** PJ の開始・終了時期 (yyyy/MM/dd。空欄は空文字) */
+export type PjDates = {
+  /** PJ開始時期 */
+  start: string;
+  /** PJ終了時期 */
+  end: string;
 };
 
 /** CSV 取り込みの計画 (planImport の結果) */
@@ -113,6 +124,20 @@ const parseYmd = (s: string): Maybe<string> =>
   );
 
 /**
+ * 日付の文字列を yyyy/MM/dd にする (シートに書き込む形)。
+ * @param s 日付の文字列 ("2026/10/01" / "2026-10-1" / "2026年10月1日" など)
+ * @returns yyyy/MM/dd の Some、日付の形式でない・存在しない日付なら None
+ */
+export const parseDateText = (s: string): Maybe<string> =>
+  parseYmd(s.trim())
+    .filter((ymd) => {
+      const [y, m, d] = ymd.split("-").map(Number);
+      const date = new Date(y, m - 1, d);
+      return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d;
+    })
+    .map((ymd) => ymd.replace(/-/g, "/"));
+
+/**
  * 期間のラベル、または期間に含まれる日付から期間のラベルを求める。
  * @param periods 設定シートの期間
  * @param s 期間のラベル (2026年10月前半) か日付 (2026/10/01)
@@ -159,6 +184,13 @@ const convert = (col: InputColumn, raw: string, refs: ImportRefs): Converted => 
   const { label, type, required, choices, ref } = col;
   if (raw === "") return required ? ng("", `「${label}」は必須です`) : ok("");
 
+  if (type === "date") {
+    return parseDateText(raw).match({
+      some: (date) => ok(date),
+      none: () => ng(raw, `「${label}」は日付 (例: 2026/10/01) にしてください (${raw})`),
+    });
+  }
+
   if (type === "amount" || type === "days") {
     return parseNumber(raw)
       .filter((n) => n >= 0)
@@ -189,6 +221,60 @@ const convert = (col: InputColumn, raw: string, refs: ImportRefs): Converted => 
       some: ({ name }) => ({ value: raw, error: none, warning: some(`「${label}」の「${raw}」は${name}に未登録です`) }),
       none: () => ok(raw),
     });
+};
+
+/**
+ * 空欄の日付に PJマスタの PJ開始時期・PJ終了時期を入れ、開始 ≦ 終了 と PJ の期間内かをチェックする。
+ * @param def 入力シートの定義
+ * @param values 1 行分の変換後の値 (入力列の順)
+ * @param pjDates PJマスタの PJ開始時期・PJ終了時期
+ * @returns 既定値を入れた値と、エラー・警告
+ */
+export const applyDateRules = (
+  def: InputSheetDef,
+  values: readonly CellValue[],
+  pjDates: ReadonlyMap<string, PjDates>,
+): { values: CellValue[]; errors: string[]; warnings: string[] } => {
+  /** 行の PJコード (PJ を参照する列の値) */
+  const pjCd = fromNullable(def.inputs.findIndex(({ ref }) => ref === "pj"))
+    .filter((i) => i >= 0)
+    .flatMap((i) => at(values, i))
+    .map(text)
+    .getOrElse("");
+  /** 行の PJ の開始・終了時期 */
+  const pj = fromNullable(pjDates.get(pjCd));
+  /** 既定値を入れた値 */
+  const filled = def.inputs.map((col, i): CellValue => {
+    const value = at(values, i).getOrElse("");
+    return fromNullable(col.defaultFromPj)
+      .filter(() => text(value) === "")
+      .flatMap((which) => pj.map((dates) => dates[which]))
+      .getOrElse(value);
+  });
+  /** 列の key → 値 */
+  const byKey = new Map(def.inputs.map(({ key }, i) => [key, text(at(filled, i).getOrElse(""))]));
+  /** 開始 > 終了 のエラー */
+  const errors = def.inputs.flatMap(({ label, endOf }, i) =>
+    fromNullable(endOf)
+      .flatMap((startKey) => {
+        const end = text(at(filled, i).getOrElse(""));
+        const start = fromNullable(byKey.get(startKey)).getOrElse("");
+        const startLabel = fromNullable(def.inputs.find(({ key }) => key === startKey)).map((c) => c.label).getOrElse(startKey);
+        return fromPredicate(`「${label}」(${end}) が「${startLabel}」(${start}) より前です`, () => start !== "" && end !== "" && end < start);
+      })
+      .map((e) => [e])
+      .getOrElse([]),
+  );
+  /** PJ の期間の外のときの警告 */
+  const warnings = def.inputs.flatMap(({ label, defaultFromPj }, i) => {
+    const value = text(at(filled, i).getOrElse(""));
+    return fromNullable(defaultFromPj)
+      .flatMap((which) => pj.map((dates) => ({ which, limit: dates[which] })))
+      .filter(({ which, limit: bound }) => value !== "" && bound !== "" && (which === "start" ? value < bound : value > bound))
+      .map(({ which, limit: bound }) => [`「${label}」(${value}) が PJ の${which === "start" ? "開始" : "終了"}時期 (${bound}) の外です`])
+      .getOrElse([]);
+  });
+  return { values: filled, errors, warnings };
 };
 
 /**
@@ -238,7 +324,10 @@ export const planImport = (
   const known = new Set<string>([...def.inputs.map(({ label }) => label), ...IMPORT_META_LABELS]);
   /** 見出しについての警告 (任意の列が無い・使わない列がある) */
   const headerWarnings = [
-    ...columnIndex.filter(({ index }) => index.isNone).map(({ col: { label } }) => `CSVに「${label}」列が無いため空欄で取り込みます`),
+    // 既定値のある列 (PJ参加開始時期など) は、無くても PJマスタの時期が入るので警告しない
+    ...columnIndex
+      .filter(({ col: { defaultFromPj }, index }) => index.isNone && defaultFromPj === undefined)
+      .map(({ col: { label } }) => `CSVに「${label}」列が無いため空欄で取り込みます`),
     ...headers.filter((h) => h !== "" && !known.has(h)).map((h) => `CSVの「${h}」列は使いません`),
   ];
 
@@ -250,11 +339,22 @@ export const planImport = (
       convert(col, index.flatMap((n) => at(cells, n)).map(text).getOrElse(""), refs),
     );
     const prefix = `${line}行目: `;
+    /** 日付の既定値と、開始 ≦ 終了・PJ の期間内のチェック */
+    const dated = applyDateRules(
+      def,
+      results.map(({ value }) => value),
+      fromNullable(refs.pjDates).getOrElse(new Map<string, PjDates>()),
+    );
+    /** 1 セルずつの変換でエラーがあれば、日付の前後関係のチェックはしない */
+    const cellErrors = results.flatMap(({ error }) => error.map((e) => [prefix + e]).getOrElse([]));
     return {
       line,
-      values: results.map(({ value }) => value),
-      errors: results.flatMap(({ error }) => error.map((e) => [prefix + e]).getOrElse([])),
-      warnings: results.flatMap(({ warning }) => warning.map((w) => [prefix + w]).getOrElse([])),
+      values: dated.values,
+      errors: cellErrors.length > 0 ? cellErrors : dated.errors.map((e) => prefix + e),
+      warnings: [
+        ...results.flatMap(({ warning }) => warning.map((w) => [prefix + w]).getOrElse([])),
+        ...dated.warnings.map((w) => prefix + w),
+      ],
     };
   });
 

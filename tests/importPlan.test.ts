@@ -82,12 +82,66 @@ test("planImport: 既存行との突き合わせ", () => {
     ["LOCAL"],
   );
   assert.deepEqual(plan.rows, [
-    ["TEST", "新", 200000],
-    ["TEST2", "新2", ""],
+    ["TEST", "新", 200000, "", ""],
+    ["TEST2", "新2", "", "", ""],
   ]);
 });
 
 test("planImport: データ行が無い", () => {
   assert.ok(planImport(INPUT_SHEETS.PJマスタ, parseCsv("PJコード,PJ名"), [], refs).errors.length > 0);
   assert.ok(planImport(INPUT_SHEETS.PJマスタ, parseCsv(""), [], refs).errors.length > 0);
+});
+
+test("planImport: 日付の列 (PJマスタの PJ開始時期・PJ終了時期)", () => {
+  const plan = planImport(
+    INPUT_SHEETS.PJマスタ,
+    parseCsv("PJコード,PJ名,PJ開始時期,PJ終了時期\nP1,a,2026-10-1,２０２７年３月３１日\nP2,b,,\nP3,c,2026/13/01,\nP4,d,2027/04/01,2026/10/01"),
+    [],
+    refs,
+  );
+  assert.deepEqual(plan.rows.slice(0, 2), [
+    ["P1", "a", "", "2026/10/01", "2027/03/31"],
+    ["P2", "b", "", "", ""],
+  ]);
+  assert.ok(plan.errors.some((e) => e.startsWith("4行目") && e.includes("日付")));
+  assert.ok(plan.errors.some((e) => e.startsWith("5行目") && e.includes("より前")));
+});
+
+test("planImport: PJメンバ割当の参加時期は、空欄なら PJ の時期を入れる", () => {
+  const pjDates = new Map([
+    ["TEST", { start: "2026/10/01", end: "2027/03/31" }],
+    ["TEST2", { start: "", end: "" }],
+  ]);
+  const plan = planImport(
+    INPUT_SHEETS.PJメンバ割当,
+    parseCsv(
+      "PJコード,メンバID,PJ参加開始時期,PJ参加終了時期\n" +
+        "TEST,12345,,\n" + // 両方 PJ の時期
+        "TEST,54321,2026/11/01,\n" + // 終了だけ PJ の時期
+        "TEST2,12345,,\n" + // PJ に時期が無い → 空欄のまま
+        "TEST2,54321,2026/09/01,2027/04/30", // PJ の時期が無いので警告なし
+    ),
+    [],
+    { ...refs, pjDates },
+  );
+  assert.deepEqual(plan.errors, []);
+  assert.deepEqual(plan.rows, [
+    ["TEST", "12345", "2026/10/01", "2027/03/31"],
+    ["TEST", "54321", "2026/11/01", "2027/03/31"],
+    ["TEST2", "12345", "", ""],
+    ["TEST2", "54321", "2026/09/01", "2027/04/30"],
+  ]);
+  assert.deepEqual(plan.warnings, []);
+});
+
+test("planImport: 参加時期が PJ の時期の外なら警告、開始 > 終了ならエラー", () => {
+  const pjDates = new Map([["TEST", { start: "2026/10/01", end: "2027/03/31" }]]);
+  const plan = planImport(
+    INPUT_SHEETS.PJメンバ割当,
+    parseCsv("PJコード,メンバID,PJ参加開始時期,PJ参加終了時期\nTEST,12345,2026/09/15,2027/04/01\nTEST,54321,2027/01/01,2026/12/31"),
+    [],
+    { ...refs, pjDates },
+  );
+  assert.equal(plan.warnings.filter((w) => w.startsWith("2行目")).length, 2);
+  assert.ok(plan.errors.some((e) => e.startsWith("3行目") && e.includes("より前")));
 });
