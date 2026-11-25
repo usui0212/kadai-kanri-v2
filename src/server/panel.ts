@@ -44,6 +44,12 @@ const SECTIONS: PanelSection[] = [
         fn: "sortSheets",
         description: "入力シートを並べ替えます (マスタ: ID・コード順 / 割当: PJコード→メンバID / 工数: メンバID→PJコード→期間 / 休暇: メンバID→休暇開始日)。",
       },
+      {
+        image: "MEMBER_EFFORT_SHEETS",
+        fn: "createMemberEffortSheets",
+        description:
+          "メンバマスタの「Gmailアドレス」が登録されたメンバごとに工数入力専用スプレッドシートを作成・更新し、共有と自動反映トリガーを設定します。",
+      },
     ],
   },
   {
@@ -99,6 +105,12 @@ export const setupPanel = (): void => {
     .getRange("B2")
     .setValue("ボタンを押すと、上部メニュー「課題管理表V2」と同じ処理を実行します。")
     .setFontColor(COLOR.SUB_FONT);
+
+  /** 必要な行数 (余白行を含む) */
+  const needRows = 4 + SECTIONS.reduce((sum, { buttons }) => sum + 1 + buttons.length + 1, 0);
+  if (sheet.getMaxRows() < needRows) {
+    sheet.insertRowsAfter(sheet.getMaxRows(), needRows - sheet.getMaxRows());
+  }
 
   /** 次に書き込む行 */
   let row = 4;

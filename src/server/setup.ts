@@ -276,6 +276,9 @@ const setupInputSheet = (name: InputSheetName, configure: (sheet: Sheet) => Rule
   applyColumns(sheet, columns);
   protectAutoColumns(sheet, columns);
   ensureFilter(sheet);
+  if (sheet.getMaxRows() > 1) {
+    sheet.getRange(2, 1, sheet.getMaxRows() - 1, columns.length).clearDataValidations();
+  }
   // エラー (赤) → 警告 (黄) の順に優先する
   sheet.setConditionalFormatRules(configure(sheet));
 };
@@ -304,8 +307,9 @@ const setupMember = () =>
       SpreadsheetApp.newDataValidation().requireValueInList(["社員", "BP"], true).setAllowInvalid(false).build(),
     );
     columnBody(sheet, 6).setDataValidation(nonNegative(6, "0 以上の数値を入力してください"));
+    const lastInput = colLetter(INPUT_SHEETS.メンバマスタ.inputs.length);
     return [
-      formulaRule(sheet.getRange("A2:F"), '=AND($A2<>"",COUNTIF($A:$A,$A2)>1)', COLOR.ERROR),
+      formulaRule(sheet.getRange(`A2:${lastInput}`), '=AND($A2<>"",COUNTIF($A:$A,$A2)>1)', COLOR.ERROR),
       formulaRule(sheet.getRange("F2:F"), '=AND($A2<>"",$F2="")', COLOR.WARN),
     ];
   });

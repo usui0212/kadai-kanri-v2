@@ -18,6 +18,7 @@ import { SEARCH_TARGETS, jumpTo, search } from "./search";
 import { sortAllSheets } from "./sortSheets";
 import { afterPeriodsChanged, setupAll } from "./setup";
 import { getSheetOrThrow, ss } from "./sheet";
+import { createMemberEffortSheets as runCreateMemberEffortSheets, onMemberEffortEdit as runOnMemberEffortEdit } from "./memberEffortSheets";
 
 // ---------- メニュー ----------
 /** スプレッドシートを開いたとき (シンプルトリガー): 「課題管理表V2」メニューを追加する */
@@ -28,6 +29,7 @@ export const onOpen = () => {
     .addItem("CSVインポート", "showDialogForImport")
     .addItem("スケジュール表を更新", "generateScheduleSheet")
     .addItem("工数入力の行を作成 (PJメンバ割当から)", "createEffortRows")
+    .addItem("工数入力専用シート作成", "createMemberEffortSheets")
     .addItem("並べ替え (PJコード・メンバID・期間の順)", "sortSheets")
     .addSeparator()
     .addItem("初期設定 (シート作成・書式の掛け直し)", "setupV2")
@@ -154,6 +156,16 @@ export const refreshHolidays = () => {
 /** メニュー「スケジュール表を更新」: スケジュール表シートを作り直す */
 export const generateScheduleSheet = () => {
   buildScheduleSheet();
+};
+
+/** メニュー / ボタン「工数入力専用シート作成」: メンバ別の工数入力専用スプレッドシートを作成する */
+export const createMemberEffortSheets = () => {
+  runCreateMemberEffortSheets();
+};
+
+/** インストール型トリガー: 専用スプレッドシートの編集を課題管理表V2の「メンバ工数入力」へ自動反映する */
+export const onMemberEffortEdit = (e: GoogleAppsScript.Events.SheetsOnEdit) => {
+  runOnMemberEffortEdit(e);
 };
 
 // ---------- google.script.run から呼ばれる API ----------

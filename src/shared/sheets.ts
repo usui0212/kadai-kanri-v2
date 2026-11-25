@@ -23,6 +23,7 @@ export const INPUT_SHEETS: Record<InputSheetName, InputSheetDef> = {
       { key: "position", label: "役職", type: "text", required: false, width: 100 },
       { key: "memberType", label: "属性", type: "text", required: false, choices: MEMBER_TYPES, width: 70, note: "社員 / BP" },
       { key: "hourlyRate", label: "時間単価", type: "amount", required: false, width: 90, note: "1 時間あたりの単価 (円)" },
+      { key: "gmail", label: "Gmailアドレス", type: "text", required: false, width: 220, note: "工数入力専用スプレッドシートの作成・共有に使用" },
     ],
   },
   PJマスタ: {

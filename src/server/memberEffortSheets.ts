@@ -1,0 +1,316 @@
+/**
+ * メンバ別の工数入力専用スプレッドシートの作成・共有・編集内容の自動反映 (GAS)。
+ *
+ * 権限・セキュリティ設計:
+ * - 「課題管理表V2スプレッドシート」は管理者のみに共有を限定する。
+ * - 専用スプレッドシートには、このプロジェクト (課題管理表V2) 側のインストール型 onEdit トリガー
+ *   (ScriptApp.newTrigger("onMemberEffortEdit").forSpreadsheet(memberSsId).onEdit().create()) を紐付ける。
+ * - トリガーは作成者 (管理者) の権限で実行されるため、課題管理表V2の共有権限を持たない一般メンバが
+ *   専用スプレッドシートを編集しても、GAS 経由で課題管理表V2の「メンバ工数入力」へ自動反映できる。
+ */
+import { applyMemberEffortEdits, buildMemberEffortRows, MEMBER_EFFORT_HEADERS } from "../shared/memberEffortSheet";
+import { INPUT_SHEETS } from "../shared/sheets";
+import { COLOR, NUMBER_FORMATS, SHEET, colLetter } from "./layout";
+import { readSheetRows, rewriteRows } from "./rows";
+import { cellAt, getDataRows, getSheetOrThrow, ss, str, withoutValidation, type Sheet } from "./sheet";
+
+const PROP_MAIN_SS_ID = "KADAI_V2_MAIN_SS_ID";
+const PROP_MEMBER_SHEETS = "KADAI_V2_MEMBER_SHEETS";
+const PROP_SS_TO_MEMBER = "KADAI_V2_SS_TO_MEMBER";
+const TRIGGER_HANDLER = "onMemberEffortEdit";
+const FOLDER_NAME = "工数入力専用シート";
+
+type MemberTarget = {
+  memberId: string;
+  name: string;
+  gmail: string;
+};
+
+const readJsonMap = (props: GoogleAppsScript.Properties.Properties, key: string): Record<string, string> => {
+  const raw = props.getProperty(key);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed !== null && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+};
+
+/** 課題管理表V2と同じ親フォルダ配下に「工数入力専用シート」フォルダを用意する */
+const getOrCreateOutputFolder = (mainSsId: string): GoogleAppsScript.Drive.Folder | null => {
+  try {
+    const parents = DriveApp.getFileById(mainSsId).getParents();
+    if (!parents.hasNext()) return null;
+    const parent = parents.next();
+    const existing = parent.getFoldersByName(FOLDER_NAME);
+    return existing.hasNext() ? existing.next() : parent.createFolder(FOLDER_NAME);
+  } catch {
+    return null;
+  }
+};
+
+/** 既存の専用スプレッドシートが開けるか (ゴミ箱に入っていないか) を確認する */
+const openExistingSpreadsheet = (ssId: string | undefined): GoogleAppsScript.Spreadsheet.Spreadsheet | null => {
+  if (!ssId) return null;
+  try {
+    const file = DriveApp.getFileById(ssId);
+    if (file.isTrashed()) return null;
+    return SpreadsheetApp.openById(ssId);
+  } catch {
+    return null;
+  }
+};
+
+/** 専用スプレッドシート内の「メンバ工数入力」シートを取得または作成する */
+const ensureEffortSheetInBook = (book: GoogleAppsScript.Spreadsheet.Spreadsheet): Sheet => {
+  const existing = book.getSheetByName(SHEET.EFFORT);
+  if (existing) return existing;
+  const first = book.getSheets()[0];
+  if (first && first.getLastRow() === 0 && book.getSheets().length === 1) {
+    first.setName(SHEET.EFFORT);
+    return first;
+  }
+  return book.insertSheet(SHEET.EFFORT);
+};
+
+/** 専用シートの書式・入力規則・保護 (A〜C, F〜G 列は警告のみ保護) を設定し、データを書き込む */
+const writeMemberEffortSheet = (sheet: Sheet, rows: unknown[][]): void => {
+  const colWidths = [100, 100, 130, 80, 80, 180, 120];
+  const needCols = MEMBER_EFFORT_HEADERS.length;
+  if (sheet.getMaxColumns() < needCols) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), needCols - sheet.getMaxColumns());
+  } else if (sheet.getMaxColumns() > needCols) {
+    sheet.deleteColumns(needCols + 1, sheet.getMaxColumns() - needCols);
+  }
+
+  const needRows = Math.max(rows.length + 1, 20);
+  if (sheet.getMaxRows() < needRows) {
+    sheet.insertRowsAfter(sheet.getMaxRows(), needRows - sheet.getMaxRows());
+  }
+
+  MEMBER_EFFORT_HEADERS.forEach((label, i) => {
+    const col = i + 1;
+    const isInput = i < 5;
+    sheet
+      .getRange(1, col)
+      .setValue(label)
+      .setFontWeight("bold")
+      .setFontColor(COLOR.WHITE)
+      .setBackground(isInput ? COLOR.HEADER_INPUT : COLOR.HEADER_AUTO)
+      .setHorizontalAlignment("center");
+    sheet.setColumnWidth(col, colWidths[i] ?? 100);
+  });
+  sheet.setFrozenRows(1);
+  sheet.setFrozenColumns(3);
+
+  const bodyRows = sheet.getMaxRows() - 1;
+  // A〜C, F〜G は文字列、D〜E (予定工数・実績工数) は数値
+  [1, 2, 3, 6, 7].forEach((col) => {
+    sheet.getRange(2, col, bodyRows, 1).setNumberFormat(NUMBER_FORMATS.text);
+  });
+  [4, 5].forEach((col) => {
+    const c = colLetter(col);
+    const body = sheet.getRange(2, col, bodyRows, 1);
+    body.setNumberFormat(NUMBER_FORMATS.days);
+    body.setDataValidation(
+      SpreadsheetApp.newDataValidation()
+        .requireFormulaSatisfied(`=OR(${c}2="",AND(ISNUMBER(${c}2),${c}2>=0))`)
+        .setAllowInvalid(false)
+        .setHelpText("0 以上の数値 (人日) を入力してください")
+        .build(),
+    );
+  });
+
+  // キー列 (A〜C) と参照列 (F〜G) は誤編集防止のため警告のみ保護
+  sheet.getProtections(SpreadsheetApp.ProtectionType.RANGE).forEach((p) => p.remove());
+  [
+    [1, 3],
+    [6, 2],
+  ].forEach(([startCol, numCols]) => {
+    sheet
+      .getRange(1, startCol, sheet.getMaxRows(), numCols)
+      .protect()
+      .setDescription("編集対象外の列")
+      .setWarningOnly(true);
+  });
+  sheet.getRange(2, 6, bodyRows, 2).setBackground(COLOR.AUTO_CELL);
+
+  // データ書き込み
+  const clearRows = sheet.getMaxRows() - 1;
+  if (clearRows > 0) {
+    sheet.getRange(2, 1, clearRows, needCols).clearContent();
+  }
+  if (rows.length > 0) {
+    const target = sheet.getRange(2, 1, rows.length, needCols);
+    withoutValidation(target, () => target.setValues(rows as unknown[][]));
+  }
+};
+
+/** メンバマスタから Gmailアドレスが登録されているメンバ一覧を取得する */
+const readMemberTargets = (): MemberTarget[] => {
+  const gmailCol = INPUT_SHEETS.メンバマスタ.inputs.findIndex((c) => c.key === "gmail") + 1;
+  if (gmailCol < 1) return [];
+  return getDataRows(SHEET.MEMBER, gmailCol)
+    .map((row) => ({
+      memberId: str(cellAt(row, 1)).trim(),
+      name: str(cellAt(row, 2)).trim(),
+      gmail: str(cellAt(row, gmailCol)).trim(),
+    }))
+    .filter((m) => m.memberId !== "" && m.gmail !== "");
+};
+
+/**
+ * 「工数入力専用シート作成」ボタンから呼ばれる処理。
+ * メンバマスタの「Gmailアドレス」が登録されたメンバごとに専用スプレッドシートを作成・更新し、
+ * 該当メンバへ編集権限を付与し、編集時の自動反映トリガーを登録する。
+ */
+export const createMemberEffortSheets = (): void => {
+  const mainSs = ss();
+  const mainSsId = mainSs.getId();
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty(PROP_MAIN_SS_ID, mainSsId);
+
+  const targets = readMemberTargets();
+  if (targets.length === 0) {
+    mainSs.toast(
+      "メンバマスタの「Gmailアドレス」列にメールアドレスが登録されているメンバがいません。",
+      "課題管理表V2",
+      8,
+    );
+    return;
+  }
+
+  const pjNames = new Map<string, string>(
+    getDataRows(SHEET.PJ, 2)
+      .map((r) => [str(cellAt(r, 1)).trim(), str(cellAt(r, 2)).trim()] as const)
+      .filter(([cd]) => cd !== ""),
+  );
+  const effortSheet = getSheetOrThrow(SHEET.EFFORT);
+  const { rows: effortSheetRows } = readSheetRows(effortSheet, SHEET.EFFORT);
+  const effortRows = effortSheetRows.map((r) => r.values);
+
+  const folder = getOrCreateOutputFolder(mainSsId);
+  const memberToSs = readJsonMap(props, PROP_MEMBER_SHEETS);
+  const ssToMember = readJsonMap(props, PROP_SS_TO_MEMBER);
+
+  const triggeredSsIds = new Set(
+    ScriptApp.getProjectTriggers()
+      .filter((t) => t.getHandlerFunction() === TRIGGER_HANDLER)
+      .map((t) => t.getTriggerSourceId())
+      .filter((id): id is string => Boolean(id)),
+  );
+
+  let createdCount = 0;
+  let updatedCount = 0;
+  const warnings: string[] = [];
+
+  targets.forEach(({ memberId, name, gmail }) => {
+    let book = openExistingSpreadsheet(memberToSs[memberId]);
+    if (!book) {
+      const title = `工数入力_${memberId}_${name || memberId}`;
+      book = SpreadsheetApp.create(title);
+      if (folder) {
+        try {
+          DriveApp.getFileById(book.getId()).moveTo(folder);
+        } catch {
+          // フォルダ移動に失敗してもシート作成自体は継続する
+        }
+      }
+      createdCount += 1;
+    } else {
+      updatedCount += 1;
+    }
+
+    const bookId = book.getId();
+    memberToSs[memberId] = bookId;
+    ssToMember[bookId] = memberId;
+
+    const targetSheet = ensureEffortSheetInBook(book);
+    const memberRows = buildMemberEffortRows({
+      memberId,
+      memberName: name,
+      effortRows,
+      pjNames,
+    });
+    writeMemberEffortSheet(targetSheet, memberRows);
+
+    // 該当メンバの Gmail アドレスに編集権限を付与する
+    try {
+      const hasAccess = book.getEditors().some((u) => u.getEmail().toLowerCase() === gmail.toLowerCase());
+      if (!hasAccess) {
+        book.addEditor(gmail);
+      }
+    } catch (err) {
+      warnings.push(`${memberId} (${gmail}): 共有設定エラー (${String(err)})`);
+    }
+
+    // 専用スプレッドシート編集時に、管理者権限で課題管理表V2へ反映するトリガーを登録する
+    if (!triggeredSsIds.has(bookId)) {
+      try {
+        ScriptApp.newTrigger(TRIGGER_HANDLER).forSpreadsheet(bookId).onEdit().create();
+        triggeredSsIds.add(bookId);
+      } catch (err) {
+        warnings.push(`${memberId}: 自動反映トリガー登録エラー (${String(err)})`);
+      }
+    }
+  });
+
+  props.setProperty(PROP_MEMBER_SHEETS, JSON.stringify(memberToSs));
+  props.setProperty(PROP_SS_TO_MEMBER, JSON.stringify(ssToMember));
+
+  const summary = [
+    `工数入力専用シート: 新規 ${createdCount} 件・更新 ${updatedCount} 件を処理しました。`,
+    warnings.length > 0 ? `注意:\n${warnings.join("\n")}` : "",
+  ]
+    .filter((s) => s !== "")
+    .join("\n");
+  mainSs.toast(summary, "課題管理表V2", 10);
+};
+
+/**
+ * 専用スプレッドシートの編集時に起動するインストール型トリガー。
+ * トリガー所有者の権限で実行されるため、課題管理表V2の共有権限を持たない一般メンバが
+ * 専用シートを編集した場合でも、課題管理表V2の「メンバ工数入力」シートへ自動反映される。
+ * @param e 編集イベント
+ */
+export const onMemberEffortEdit = (e: GoogleAppsScript.Events.SheetsOnEdit): void => {
+  if (!e || !e.range || !e.source) return;
+  const editedSheet = e.range.getSheet();
+  if (editedSheet.getName() !== SHEET.EFFORT) return;
+  if (e.range.getLastRow() < 2) return;
+  if (e.range.getColumn() > 5 || e.range.getLastColumn() < 1) return;
+
+  const props = PropertiesService.getScriptProperties();
+  const mainSsId = props.getProperty(PROP_MAIN_SS_ID);
+  if (!mainSsId) return;
+
+  const ssToMember = readJsonMap(props, PROP_SS_TO_MEMBER);
+  const memberId = ssToMember[e.source.getId()];
+  if (!memberId) return;
+
+  const startRow = Math.max(2, e.range.getRow());
+  const numRows = e.range.getLastRow() - startRow + 1;
+  if (numRows < 1) return;
+  const editedRows = editedSheet.getRange(startRow, 1, numRows, 5).getValues();
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20 * 1000)) return;
+  try {
+    const mainSs = SpreadsheetApp.openById(mainSsId);
+    const mainEffortSheet = mainSs.getSheetByName(SHEET.EFFORT);
+    if (!mainEffortSheet) return;
+
+    const { rows, lastUsed } = readSheetRows(mainEffortSheet, SHEET.EFFORT);
+    const plan = applyMemberEffortEdits({
+      mainRows: rows.map((r) => r.values),
+      editedRows,
+      targetMemberId: memberId,
+    });
+    if (!plan.changed) return;
+
+    rewriteRows(mainEffortSheet, SHEET.EFFORT, lastUsed, plan.updatedRows);
+  } finally {
+    lock.releaseLock();
+  }
+};
