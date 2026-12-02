@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyMemberEffortEdits, buildMemberEffortRows } from "../src/shared/memberEffortSheet";
+import { applyMemberEffortEdits, buildMemberEffortRows, hasMemberEffortSheetChanges } from "../src/shared/memberEffortSheet";
 
 test("buildMemberEffortRows: 対象メンバの行だけを抽出し、予定工数・実績工数・PJ名・名前を並べる", () => {
   const pjNames = new Map([
@@ -66,4 +66,30 @@ test("applyMemberEffortEdits: 変更が無ければ changed は false", () => {
   assert.equal(res.changed, false);
   assert.equal(res.updatedCount, 0);
   assert.equal(res.addedCount, 0);
+});
+
+test("hasMemberEffortSheetChanges: セル内容が同じなら false（末尾空行や数値/文字列の表記差は無視）", () => {
+  const existing = [
+    ["M01", "PJ01", "2026年11月前半", "5", 4.5, "基幹刷新", "山田太郎"],
+    ["", "", "", "", "", "", ""],
+  ];
+  const next = [["M01", "PJ01", "2026年11月前半", 5, "4.5", "基幹刷新", "山田太郎"]];
+
+  assert.equal(hasMemberEffortSheetChanges(existing, next), false);
+});
+
+test("hasMemberEffortSheetChanges: セル値の変更や行数の増減があれば true", () => {
+  const existing = [["M01", "PJ01", "2026年11月前半", 5, 4, "基幹刷新", "山田太郎"]];
+
+  assert.equal(
+    hasMemberEffortSheetChanges(existing, [["M01", "PJ01", "2026年11月前半", 6, 4, "基幹刷新", "山田太郎"]]),
+    true,
+  );
+  assert.equal(
+    hasMemberEffortSheetChanges(existing, [
+      ["M01", "PJ01", "2026年11月前半", 5, 4, "基幹刷新", "山田太郎"],
+      ["M01", "PJ02", "2026年11月後半", 2, "", "新規開発", "山田太郎"],
+    ]),
+    true,
+  );
 });

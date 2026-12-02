@@ -126,3 +126,43 @@ export const applyMemberEffortEdits = (params: {
     addedCount,
   };
 };
+
+/** 末尾の空行を取り除く */
+const trimTrailingEmptyRows = (rows: ReadonlyArray<ReadonlyArray<unknown>>): ReadonlyArray<ReadonlyArray<unknown>> => {
+  let end = rows.length;
+  while (end > 0) {
+    const row = rows[end - 1];
+    const hasValue = Array.from({ length: MEMBER_EFFORT_HEADERS.length }, (_, i) => cellStr(row[i])).some((s) => s !== "");
+    if (hasValue) break;
+    end -= 1;
+  }
+  return rows.slice(0, end);
+};
+
+/**
+ * 専用シートの既存セル内容と新しく書き込む内容に差分があるかを判定する。
+ * @param existingRows 既存シートの 2 行目以降 (A〜G 列)
+ * @param nextRows これから書き込む行 (A〜G 列)
+ * @returns 更新されたセル（または行数の増減）があれば true
+ */
+export const hasMemberEffortSheetChanges = (
+  existingRows: ReadonlyArray<ReadonlyArray<unknown>>,
+  nextRows: ReadonlyArray<ReadonlyArray<unknown>>,
+): boolean => {
+  const cur = trimTrailingEmptyRows(existingRows);
+  const next = trimTrailingEmptyRows(nextRows);
+  if (cur.length !== next.length) return true;
+
+  for (let r = 0; r < cur.length; r += 1) {
+    for (let c = 0; c < MEMBER_EFFORT_HEADERS.length; c += 1) {
+      const a = cur[r][c];
+      const b = next[r][c];
+      if (c === 3 || c === 4) {
+        if (normDays(a) !== normDays(b)) return true;
+      } else {
+        if (cellStr(a) !== cellStr(b)) return true;
+      }
+    }
+  }
+  return false;
+};

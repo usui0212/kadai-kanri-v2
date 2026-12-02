@@ -7,7 +7,12 @@
  * - 本体の課題管理表V2側で毎日夜間の時間主導型トリガー (syncMemberEffortSheets) を実行し、
  *   各専用スプレッドシートに入力された工数を課題管理表V2の「メンバ工数入力」へ取り込む。
  */
-import { applyMemberEffortEdits, buildMemberEffortRows, MEMBER_EFFORT_HEADERS } from "../shared/memberEffortSheet";
+import {
+  applyMemberEffortEdits,
+  buildMemberEffortRows,
+  hasMemberEffortSheetChanges,
+  MEMBER_EFFORT_HEADERS,
+} from "../shared/memberEffortSheet";
 import { INPUT_SHEETS } from "../shared/sheets";
 import { COLOR, NUMBER_FORMATS, SHEET, colLetter } from "./layout";
 import { readSheetRows, rewriteRows } from "./rows";
@@ -356,6 +361,7 @@ export const createMemberEffortSheets = (): void => {
 
   let createdCount = 0;
   let updatedCount = 0;
+  let unchangedCount = 0;
   let emailedCount = 0;
 
   targets.forEach(({ memberId, name, gmail }) => {
@@ -372,8 +378,6 @@ export const createMemberEffortSheets = (): void => {
         }
       }
       createdCount += 1;
-    } else {
-      updatedCount += 1;
     }
 
     const bookId = book.getId();
@@ -386,7 +390,23 @@ export const createMemberEffortSheets = (): void => {
       effortRows,
       pjNames,
     });
-    writeMemberEffortSheet(targetSheet, memberRows);
+
+    let hasCellChanges = true;
+    if (!isNew) {
+      const lastRow = targetSheet.getLastRow();
+      const existingRows =
+        lastRow >= 2 ? targetSheet.getRange(2, 1, lastRow - 1, MEMBER_EFFORT_HEADERS.length).getValues() : [];
+      hasCellChanges = hasMemberEffortSheetChanges(existingRows, memberRows);
+      if (hasCellChanges) {
+        updatedCount += 1;
+      } else {
+        unchangedCount += 1;
+      }
+    }
+
+    if (hasCellChanges) {
+      writeMemberEffortSheet(targetSheet, memberRows);
+    }
 
     // 該当メンバの Gmail アドレスに編集権限を付与する
     try {
@@ -398,18 +418,20 @@ export const createMemberEffortSheets = (): void => {
       warnings.push(`${memberId} (${gmail}): 共有設定エラー (${String(err)})`);
     }
 
-    // 対象メンバの Gmail へ作成・更新通知メールを送信する
-    try {
-      notifyMemberEffortSheet({
-        memberId,
-        name,
-        gmail,
-        bookUrl: book.getUrl(),
-        isNew,
-      });
-      emailedCount += 1;
-    } catch (err) {
-      warnings.push(`${memberId} (${gmail}): メール送信エラー (${String(err)})`);
+    // 新規作成または更新されたセルがある場合のみ、対象メンバの Gmail へ通知メールを送信する
+    if (isNew || hasCellChanges) {
+      try {
+        notifyMemberEffortSheet({
+          memberId,
+          name,
+          gmail,
+          bookUrl: book.getUrl(),
+          isNew,
+        });
+        emailedCount += 1;
+      } catch (err) {
+        warnings.push(`${memberId} (${gmail}): メール送信エラー (${String(err)})`);
+      }
     }
   });
 
@@ -421,8 +443,9 @@ export const createMemberEffortSheets = (): void => {
     warnings.push(`夜間取り込みトリガー登録エラー (${String(err)})`);
   }
 
+  const unchangedNote = unchangedCount > 0 ? `・変更なし ${unchangedCount} 件` : "";
   const summary = [
-    `工数入力専用シート: 新規 ${createdCount} 件・更新 ${updatedCount} 件を処理し、${emailedCount} 件のメールを送信しました (毎日 ${NIGHTLY_TRIGGER_HOUR}:00 頃に自動取り込み)。`,
+    `工数入力専用シート: 新規 ${createdCount} 件・更新 ${updatedCount} 件${unchangedNote}を処理し、${emailedCount} 件のメールを送信しました (毎日 ${NIGHTLY_TRIGGER_HOUR}:00 頃に自動取り込み)。`,
     warnings.length > 0 ? `注意:\n${warnings.join("\n")}` : "",
   ]
     .filter((s) => s !== "")
