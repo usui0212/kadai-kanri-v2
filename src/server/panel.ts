@@ -48,7 +48,13 @@ const SECTIONS: PanelSection[] = [
         image: "MEMBER_EFFORT_SHEETS",
         fn: "createMemberEffortSheets",
         description:
-          "メンバマスタの「Gmailアドレス」が登録されたメンバごとに工数入力専用スプレッドシートを作成・更新し、共有と自動反映トリガーを設定します。",
+          "メンバマスタの「Gmailアドレス」が登録されたメンバごとに工数入力専用スプレッドシートを作成・更新・共有し、毎日夜間に工数を自動取り込みするトリガーを設定します。",
+      },
+      {
+        image: "IMPORT_MEMBER_EFFORT",
+        fn: "importMemberEffortSheets",
+        description:
+          "各メンバの工数入力専用スプレッドシートに入力された予定工数・実績工数を、今すぐ本体の「メンバ工数入力」シートへ取り込みます（通常は毎日夜間に自動実行されます）。",
       },
     ],
   },

@@ -18,7 +18,12 @@ import { SEARCH_TARGETS, jumpTo, search } from "./search";
 import { sortAllSheets } from "./sortSheets";
 import { afterPeriodsChanged, setupAll } from "./setup";
 import { getSheetOrThrow, ss } from "./sheet";
-import { createMemberEffortSheets as runCreateMemberEffortSheets, onMemberEffortEdit as runOnMemberEffortEdit } from "./memberEffortSheets";
+import {
+  createMemberEffortSheets as runCreateMemberEffortSheets,
+  importMemberEffortSheets as runImportMemberEffortSheets,
+  onMemberEffortEdit as runOnMemberEffortEdit,
+  syncMemberEffortSheets as runSyncMemberEffortSheets,
+} from "./memberEffortSheets";
 
 // ---------- メニュー ----------
 /** スプレッドシートを開いたとき (シンプルトリガー): 「課題管理表V2」メニューを追加する */
@@ -30,6 +35,7 @@ export const onOpen = () => {
     .addItem("スケジュール表を更新", "generateScheduleSheet")
     .addItem("工数入力の行を作成 (PJメンバ割当から)", "createEffortRows")
     .addItem("工数入力専用シート作成", "createMemberEffortSheets")
+    .addItem("工数入力専用シートから工数を取り込む", "importMemberEffortSheets")
     .addItem("並べ替え (PJコード・メンバID・期間の順)", "sortSheets")
     .addSeparator()
     .addItem("初期設定 (シート作成・書式の掛け直し)", "setupV2")
@@ -163,7 +169,17 @@ export const createMemberEffortSheets = () => {
   runCreateMemberEffortSheets();
 };
 
-/** インストール型トリガー: 専用スプレッドシートの編集を課題管理表V2の「メンバ工数入力」へ自動反映する */
+/** メニュー「工数入力専用シートから工数を取り込む」: 専用シートの入力内容を本体へ取り込む */
+export const importMemberEffortSheets = () => {
+  runImportMemberEffortSheets();
+};
+
+/** 毎日夜間の時間主導型トリガー: 各メンバの専用スプレッドシートから課題管理表V2へ工数を取り込む */
+export const syncMemberEffortSheets = () => {
+  runSyncMemberEffortSheets();
+};
+
+/** 旧インストール型トリガー互換: 専用スプレッドシートの編集を課題管理表V2の「メンバ工数入力」へ自動反映する */
 export const onMemberEffortEdit = (e: GoogleAppsScript.Events.SheetsOnEdit) => {
   runOnMemberEffortEdit(e);
 };

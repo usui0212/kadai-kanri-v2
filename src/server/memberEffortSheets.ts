@@ -1,12 +1,11 @@
 /**
- * メンバ別の工数入力専用スプレッドシートの作成・共有・編集内容の自動反映 (GAS)。
+ * メンバ別の工数入力専用スプレッドシートの作成・共有・毎日夜間の自動取り込み (GAS)。
  *
  * 権限・セキュリティ設計:
  * - 「課題管理表V2スプレッドシート」は管理者のみに共有を限定する。
- * - 専用スプレッドシートには、このプロジェクト (課題管理表V2) 側のインストール型 onEdit トリガー
- *   (ScriptApp.newTrigger("onMemberEffortEdit").forSpreadsheet(memberSsId).onEdit().create()) を紐付ける。
- * - トリガーは作成者 (管理者) の権限で実行されるため、課題管理表V2の共有権限を持たない一般メンバが
- *   専用スプレッドシートを編集しても、GAS 経由で課題管理表V2の「メンバ工数入力」へ自動反映できる。
+ * - メンバ別の専用スプレッドシートを作成し、メンバマスタの「Gmailアドレス」へ編集権限を付与する。
+ * - 本体の課題管理表V2側で毎日夜間の時間主導型トリガー (syncMemberEffortSheets) を実行し、
+ *   各専用スプレッドシートに入力された工数を課題管理表V2の「メンバ工数入力」へ取り込む。
  */
 import { applyMemberEffortEdits, buildMemberEffortRows, MEMBER_EFFORT_HEADERS } from "../shared/memberEffortSheet";
 import { INPUT_SHEETS } from "../shared/sheets";
@@ -17,8 +16,17 @@ import { cellAt, getDataRows, getSheetOrThrow, ss, str, withoutValidation, type 
 const PROP_MAIN_SS_ID = "KADAI_V2_MAIN_SS_ID";
 const PROP_MEMBER_SHEETS = "KADAI_V2_MEMBER_SHEETS";
 const PROP_SS_TO_MEMBER = "KADAI_V2_SS_TO_MEMBER";
-const TRIGGER_HANDLER = "onMemberEffortEdit";
+const LEGACY_EDIT_TRIGGER_HANDLER = "onMemberEffortEdit";
+const NIGHTLY_TRIGGER_HANDLER = "syncMemberEffortSheets";
+const NIGHTLY_TRIGGER_HOUR = 2;
 const FOLDER_NAME = "工数入力専用シート";
+
+export type SyncMemberEffortResult = {
+  syncedMembers: number;
+  updatedCount: number;
+  addedCount: number;
+  warnings: string[];
+};
 
 type MemberTarget = {
   memberId: string;
@@ -161,9 +169,133 @@ const readMemberTargets = (): MemberTarget[] => {
 };
 
 /**
+ * 旧方式の onEdit トリガーを削除し、本体の課題管理表側で毎日夜間に取り込む時間主導型トリガーを 1 件登録する。
+ */
+const ensureNightlySyncTrigger = (): void => {
+  const triggers = ScriptApp.getProjectTriggers();
+  let hasNightly = false;
+  triggers.forEach((t) => {
+    const fn = t.getHandlerFunction();
+    if (fn === LEGACY_EDIT_TRIGGER_HANDLER) {
+      ScriptApp.deleteTrigger(t);
+    } else if (fn === NIGHTLY_TRIGGER_HANDLER && t.getEventType() === ScriptApp.EventType.CLOCK) {
+      if (hasNightly) {
+        ScriptApp.deleteTrigger(t);
+      } else {
+        hasNightly = true;
+      }
+    }
+  });
+  if (!hasNightly) {
+    ScriptApp.newTrigger(NIGHTLY_TRIGGER_HANDLER).timeBased().everyDays(1).atHour(NIGHTLY_TRIGGER_HOUR).create();
+  }
+};
+
+/**
+ * 全メンバの工数入力専用スプレッドシートから工数を読み込み、本体の「メンバ工数入力」へ取り込む (ロック取得済み前提)。
+ */
+const syncMemberEffortSheetsUnlocked = (
+  mainSs: GoogleAppsScript.Spreadsheet.Spreadsheet,
+  props: GoogleAppsScript.Properties.Properties,
+): SyncMemberEffortResult => {
+  const mainEffortSheet = mainSs.getSheetByName(SHEET.EFFORT);
+  if (!mainEffortSheet) {
+    return { syncedMembers: 0, updatedCount: 0, addedCount: 0, warnings: [`シート「${SHEET.EFFORT}」が見つかりません。`] };
+  }
+
+  const memberToSs = readJsonMap(props, PROP_MEMBER_SHEETS);
+  const entries = Object.entries(memberToSs);
+  if (entries.length === 0) {
+    return { syncedMembers: 0, updatedCount: 0, addedCount: 0, warnings: [] };
+  }
+
+  const { rows, lastUsed } = readSheetRows(mainEffortSheet, SHEET.EFFORT);
+  let currentRows: unknown[][] = rows.map((r) => r.values as unknown[]);
+  let anyChanged = false;
+  let syncedMembers = 0;
+  let updatedCount = 0;
+  let addedCount = 0;
+  const warnings: string[] = [];
+
+  entries.forEach(([memberId, ssId]) => {
+    const book = openExistingSpreadsheet(ssId);
+    if (!book) {
+      warnings.push(`${memberId}: 専用スプレッドシートを開けませんでした (ID: ${ssId})`);
+      return;
+    }
+    const sheet = book.getSheetByName(SHEET.EFFORT);
+    if (!sheet) {
+      warnings.push(`${memberId}: シート「${SHEET.EFFORT}」が見つかりません`);
+      return;
+    }
+    const lastRow = sheet.getLastRow();
+    if (lastRow < 2) return;
+
+    const editedRows = sheet.getRange(2, 1, lastRow - 1, 5).getValues();
+    const plan = applyMemberEffortEdits({
+      mainRows: currentRows,
+      editedRows,
+      targetMemberId: memberId,
+    });
+    if (!plan.changed) return;
+
+    currentRows = plan.updatedRows;
+    anyChanged = true;
+    syncedMembers += 1;
+    updatedCount += plan.updatedCount;
+    addedCount += plan.addedCount;
+  });
+
+  if (anyChanged) {
+    rewriteRows(mainEffortSheet, SHEET.EFFORT, lastUsed, currentRows);
+  }
+
+  return { syncedMembers, updatedCount, addedCount, warnings };
+};
+
+/**
+ * 毎日夜間の時間主導型トリガーから呼ばれる取り込み処理。
+ * 各メンバの工数入力専用スプレッドシートに入力された予定工数・実績工数を、
+ * 本体の課題管理表V2「メンバ工数入力」シートへ取り込む。
+ */
+export const syncMemberEffortSheets = (): SyncMemberEffortResult => {
+  const props = PropertiesService.getScriptProperties();
+  const mainSsId = props.getProperty(PROP_MAIN_SS_ID) || SpreadsheetApp.getActiveSpreadsheet()?.getId() || "";
+  if (!mainSsId) {
+    return { syncedMembers: 0, updatedCount: 0, addedCount: 0, warnings: ["本体スプレッドシートIDが未設定です。"] };
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30 * 1000)) {
+    return { syncedMembers: 0, updatedCount: 0, addedCount: 0, warnings: ["ロック取得に失敗しました。"] };
+  }
+  try {
+    const mainSs = SpreadsheetApp.openById(mainSsId);
+    return syncMemberEffortSheetsUnlocked(mainSs, props);
+  } finally {
+    lock.releaseLock();
+  }
+};
+
+/**
+ * メニューから手動で工数入力専用シートの取り込みを実行し、結果をトースト表示する。
+ */
+export const importMemberEffortSheets = (): void => {
+  const res = syncMemberEffortSheets();
+  const detail =
+    res.updatedCount > 0 || res.addedCount > 0
+      ? `${res.syncedMembers} 名分を取り込みました (更新 ${res.updatedCount} 件・追加 ${res.addedCount} 件)。`
+      : "取り込む変更はありませんでした。";
+  const message = [detail, res.warnings.length > 0 ? `注意:\n${res.warnings.join("\n")}` : ""]
+    .filter((s) => s !== "")
+    .join("\n");
+  ss().toast(message, "課題管理表V2", 10);
+};
+
+/**
  * 「工数入力専用シート作成」ボタンから呼ばれる処理。
  * メンバマスタの「Gmailアドレス」が登録されたメンバごとに専用スプレッドシートを作成・更新し、
- * 該当メンバへ編集権限を付与し、編集時の自動反映トリガーを登録する。
+ * 該当メンバへ編集権限を付与し、毎日夜間の取り込みトリガーを登録する。
  */
 export const createMemberEffortSheets = (): void => {
   const mainSs = ss();
@@ -181,6 +313,10 @@ export const createMemberEffortSheets = (): void => {
     return;
   }
 
+  // 専用シートを再生成する前に、既存の専用シートへ入力済みの工数を本体へ取り込んでおく
+  const preSync = syncMemberEffortSheets();
+  const warnings: string[] = [...preSync.warnings];
+
   const pjNames = new Map<string, string>(
     getDataRows(SHEET.PJ, 2)
       .map((r) => [str(cellAt(r, 1)).trim(), str(cellAt(r, 2)).trim()] as const)
@@ -194,16 +330,8 @@ export const createMemberEffortSheets = (): void => {
   const memberToSs = readJsonMap(props, PROP_MEMBER_SHEETS);
   const ssToMember = readJsonMap(props, PROP_SS_TO_MEMBER);
 
-  const triggeredSsIds = new Set(
-    ScriptApp.getProjectTriggers()
-      .filter((t) => t.getHandlerFunction() === TRIGGER_HANDLER)
-      .map((t) => t.getTriggerSourceId())
-      .filter((id): id is string => Boolean(id)),
-  );
-
   let createdCount = 0;
   let updatedCount = 0;
-  const warnings: string[] = [];
 
   targets.forEach(({ memberId, name, gmail }) => {
     let book = openExistingSpreadsheet(memberToSs[memberId]);
@@ -244,23 +372,19 @@ export const createMemberEffortSheets = (): void => {
     } catch (err) {
       warnings.push(`${memberId} (${gmail}): 共有設定エラー (${String(err)})`);
     }
-
-    // 専用スプレッドシート編集時に、管理者権限で課題管理表V2へ反映するトリガーを登録する
-    if (!triggeredSsIds.has(bookId)) {
-      try {
-        ScriptApp.newTrigger(TRIGGER_HANDLER).forSpreadsheet(bookId).onEdit().create();
-        triggeredSsIds.add(bookId);
-      } catch (err) {
-        warnings.push(`${memberId}: 自動反映トリガー登録エラー (${String(err)})`);
-      }
-    }
   });
 
   props.setProperty(PROP_MEMBER_SHEETS, JSON.stringify(memberToSs));
   props.setProperty(PROP_SS_TO_MEMBER, JSON.stringify(ssToMember));
 
+  try {
+    ensureNightlySyncTrigger();
+  } catch (err) {
+    warnings.push(`夜間取り込みトリガー登録エラー (${String(err)})`);
+  }
+
   const summary = [
-    `工数入力専用シート: 新規 ${createdCount} 件・更新 ${updatedCount} 件を処理しました。`,
+    `工数入力専用シート: 新規 ${createdCount} 件・更新 ${updatedCount} 件を処理しました (毎日 ${NIGHTLY_TRIGGER_HOUR}:00 頃に自動取り込み)。`,
     warnings.length > 0 ? `注意:\n${warnings.join("\n")}` : "",
   ]
     .filter((s) => s !== "")
@@ -269,9 +393,7 @@ export const createMemberEffortSheets = (): void => {
 };
 
 /**
- * 専用スプレッドシートの編集時に起動するインストール型トリガー。
- * トリガー所有者の権限で実行されるため、課題管理表V2の共有権限を持たない一般メンバが
- * 専用シートを編集した場合でも、課題管理表V2の「メンバ工数入力」シートへ自動反映される。
+ * 旧方式のインストール型トリガー互換用 (既存の専用シート編集トリガーが残っている間のみ動作)。
  * @param e 編集イベント
  */
 export const onMemberEffortEdit = (e: GoogleAppsScript.Events.SheetsOnEdit): void => {
