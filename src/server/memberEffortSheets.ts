@@ -291,10 +291,36 @@ export const importMemberEffortSheets = (): void => {
   ss().toast(message, "課題管理表V2", 10);
 };
 
+/** 対象メンバの Gmail へ工数入力専用シートの作成・更新通知メールを送信する */
+const notifyMemberEffortSheet = (params: {
+  memberId: string;
+  name: string;
+  gmail: string;
+  bookUrl: string;
+  isNew: boolean;
+}): void => {
+  const { memberId, name, gmail, bookUrl, isNew } = params;
+  const action = isNew ? "作成" : "更新";
+  const displayName = name || memberId;
+  const subject = `【課題管理表V2】工数入力専用シートが${action}されました`;
+  const body = [
+    `${displayName} さん`,
+    "",
+    `工数入力専用スプレッドシートが${action}されました。`,
+    "以下のURLからスプレッドシートを開き、「実績工数」を入力してください。",
+    "",
+    "スプレッドシートURL:",
+    bookUrl,
+    "",
+    `※ 入力された工数は毎日夜間（${NIGHTLY_TRIGGER_HOUR}:00 頃）に課題管理表V2へ自動で取り込まれます。`,
+  ].join("\n");
+  MailApp.sendEmail({ to: gmail, subject, body });
+};
+
 /**
  * 「工数入力専用シート作成」ボタンから呼ばれる処理。
  * メンバマスタの「Gmailアドレス」が登録されたメンバごとに専用スプレッドシートを作成・更新し、
- * 該当メンバへ編集権限を付与し、毎日夜間の取り込みトリガーを登録する。
+ * 該当メンバへ編集権限を付与して通知メールを送信し、毎日夜間の取り込みトリガーを登録する。
  */
 export const createMemberEffortSheets = (): void => {
   const mainSs = ss();
@@ -330,9 +356,11 @@ export const createMemberEffortSheets = (): void => {
 
   let createdCount = 0;
   let updatedCount = 0;
+  let emailedCount = 0;
 
   targets.forEach(({ memberId, name, gmail }) => {
     let book = openExistingSpreadsheet(memberToSs[memberId]);
+    const isNew = !book;
     if (!book) {
       const title = `工数入力_${memberId}_${name || memberId}`;
       book = SpreadsheetApp.create(title);
@@ -369,6 +397,20 @@ export const createMemberEffortSheets = (): void => {
     } catch (err) {
       warnings.push(`${memberId} (${gmail}): 共有設定エラー (${String(err)})`);
     }
+
+    // 対象メンバの Gmail へ作成・更新通知メールを送信する
+    try {
+      notifyMemberEffortSheet({
+        memberId,
+        name,
+        gmail,
+        bookUrl: book.getUrl(),
+        isNew,
+      });
+      emailedCount += 1;
+    } catch (err) {
+      warnings.push(`${memberId} (${gmail}): メール送信エラー (${String(err)})`);
+    }
   });
 
   props.setProperty(PROP_MEMBER_SHEETS, JSON.stringify(memberToSs));
@@ -380,7 +422,7 @@ export const createMemberEffortSheets = (): void => {
   }
 
   const summary = [
-    `工数入力専用シート: 新規 ${createdCount} 件・更新 ${updatedCount} 件を処理しました (毎日 ${NIGHTLY_TRIGGER_HOUR}:00 頃に自動取り込み)。`,
+    `工数入力専用シート: 新規 ${createdCount} 件・更新 ${updatedCount} 件を処理し、${emailedCount} 件のメールを送信しました (毎日 ${NIGHTLY_TRIGGER_HOUR}:00 頃に自動取り込み)。`,
     warnings.length > 0 ? `注意:\n${warnings.join("\n")}` : "",
   ]
     .filter((s) => s !== "")
