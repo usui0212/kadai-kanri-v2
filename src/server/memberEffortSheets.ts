@@ -15,7 +15,6 @@ import { cellAt, getDataRows, getSheetOrThrow, ss, str, withoutValidation, type 
 
 const PROP_MAIN_SS_ID = "KADAI_V2_MAIN_SS_ID";
 const PROP_MEMBER_SHEETS = "KADAI_V2_MEMBER_SHEETS";
-const PROP_SS_TO_MEMBER = "KADAI_V2_SS_TO_MEMBER";
 const LEGACY_EDIT_TRIGGER_HANDLER = "onMemberEffortEdit";
 const NIGHTLY_TRIGGER_HANDLER = "syncMemberEffortSheets";
 const NIGHTLY_TRIGGER_HOUR = 2;
@@ -328,7 +327,6 @@ export const createMemberEffortSheets = (): void => {
 
   const folder = getOrCreateOutputFolder(mainSsId);
   const memberToSs = readJsonMap(props, PROP_MEMBER_SHEETS);
-  const ssToMember = readJsonMap(props, PROP_SS_TO_MEMBER);
 
   let createdCount = 0;
   let updatedCount = 0;
@@ -352,7 +350,6 @@ export const createMemberEffortSheets = (): void => {
 
     const bookId = book.getId();
     memberToSs[memberId] = bookId;
-    ssToMember[bookId] = memberId;
 
     const targetSheet = ensureEffortSheetInBook(book);
     const memberRows = buildMemberEffortRows({
@@ -375,7 +372,6 @@ export const createMemberEffortSheets = (): void => {
   });
 
   props.setProperty(PROP_MEMBER_SHEETS, JSON.stringify(memberToSs));
-  props.setProperty(PROP_SS_TO_MEMBER, JSON.stringify(ssToMember));
 
   try {
     ensureNightlySyncTrigger();
@@ -390,49 +386,4 @@ export const createMemberEffortSheets = (): void => {
     .filter((s) => s !== "")
     .join("\n");
   mainSs.toast(summary, "課題管理表V2", 10);
-};
-
-/**
- * 旧方式のインストール型トリガー互換用 (既存の専用シート編集トリガーが残っている間のみ動作)。
- * @param e 編集イベント
- */
-export const onMemberEffortEdit = (e: GoogleAppsScript.Events.SheetsOnEdit): void => {
-  if (!e || !e.range || !e.source) return;
-  const editedSheet = e.range.getSheet();
-  if (editedSheet.getName() !== SHEET.EFFORT) return;
-  if (e.range.getLastRow() < 2) return;
-  if (e.range.getColumn() > 5 || e.range.getLastColumn() < 1) return;
-
-  const props = PropertiesService.getScriptProperties();
-  const mainSsId = props.getProperty(PROP_MAIN_SS_ID);
-  if (!mainSsId) return;
-
-  const ssToMember = readJsonMap(props, PROP_SS_TO_MEMBER);
-  const memberId = ssToMember[e.source.getId()];
-  if (!memberId) return;
-
-  const startRow = Math.max(2, e.range.getRow());
-  const numRows = e.range.getLastRow() - startRow + 1;
-  if (numRows < 1) return;
-  const editedRows = editedSheet.getRange(startRow, 1, numRows, 5).getValues();
-
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(20 * 1000)) return;
-  try {
-    const mainSs = SpreadsheetApp.openById(mainSsId);
-    const mainEffortSheet = mainSs.getSheetByName(SHEET.EFFORT);
-    if (!mainEffortSheet) return;
-
-    const { rows, lastUsed } = readSheetRows(mainEffortSheet, SHEET.EFFORT);
-    const plan = applyMemberEffortEdits({
-      mainRows: rows.map((r) => r.values),
-      editedRows,
-      targetMemberId: memberId,
-    });
-    if (!plan.changed) return;
-
-    rewriteRows(mainEffortSheet, SHEET.EFFORT, lastUsed, plan.updatedRows);
-  } finally {
-    lock.releaseLock();
-  }
 };

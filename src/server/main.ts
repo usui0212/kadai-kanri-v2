@@ -21,7 +21,6 @@ import { getSheetOrThrow, ss } from "./sheet";
 import {
   createMemberEffortSheets as runCreateMemberEffortSheets,
   importMemberEffortSheets as runImportMemberEffortSheets,
-  onMemberEffortEdit as runOnMemberEffortEdit,
   syncMemberEffortSheets as runSyncMemberEffortSheets,
 } from "./memberEffortSheets";
 
@@ -177,11 +176,6 @@ export const importMemberEffortSheets = () => {
 /** 毎日夜間の時間主導型トリガー: 各メンバの専用スプレッドシートから課題管理表V2へ工数を取り込む */
 export const syncMemberEffortSheets = () => {
   runSyncMemberEffortSheets();
-};
-
-/** 旧インストール型トリガー互換: 専用スプレッドシートの編集を課題管理表V2の「メンバ工数入力」へ自動反映する */
-export const onMemberEffortEdit = (e: GoogleAppsScript.Events.SheetsOnEdit) => {
-  runOnMemberEffortEdit(e);
 };
 
 // ---------- google.script.run から呼ばれる API ----------
